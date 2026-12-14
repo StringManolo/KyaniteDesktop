@@ -1,0 +1,83 @@
+//! Colour themes. Colours are 0xRRGGBB.
+
+#[derive(Clone, Copy)]
+pub struct Theme {
+    // Top bar
+    pub top_a: u32,
+    pub top_b: u32,
+    pub top_line: u32,
+    pub top_fg: u32,
+    pub top_hover_a: u32,
+    pub top_hover_b: u32,
+    pub top_hover_fg: u32,
+    pub accent: u32,
+    // Bottom bar
+    pub bot_a: u32,
+    pub bot_b: u32,
+    pub bot_line: u32,
+    pub bot_fg: u32,
+    pub bot_fg_dim: u32,
+    // Buttons (taskbar and pager)
+    pub btn_hover_a: u32,
+    pub btn_hover_b: u32,
+    pub btn_active_a: u32,
+    pub btn_active_b: u32,
+    pub btn_border: u32,
+}
+
+impl Theme {
+    pub fn by_name(name: &str) -> Theme {
+        match name {
+            "kyanite" => Theme::kyanite(),
+            _ => Theme::dojo(),
+        }
+    }
+
+    /// Web Security Dojo / Ubuntu 10.04 look: dark top bar, light bottom bar.
+    pub fn dojo() -> Theme {
+        Theme {
+            top_a: 0x403F3B,
+            top_b: 0x2B2A27,
+            top_line: 0x1A1918,
+            top_fg: 0xE6E2DA,
+            top_hover_a: 0x5A5750,
+            top_hover_b: 0x42403B,
+            top_hover_fg: 0xFFFFFF,
+            accent: 0xF07746,
+            bot_a: 0xD8D4CD,
+            bot_b: 0xBDB9B1,
+            bot_line: 0xEFECE7,
+            bot_fg: 0x2B2A27,
+            bot_fg_dim: 0x6C6962,
+            btn_hover_a: 0xE9E6E1,
+            btn_hover_b: 0xD3CFC8,
+            btn_active_a: 0xA9A59D,
+            btn_active_b: 0xC7C3BB,
+            btn_border: 0x8C8880,
+        }
+    }
+
+    /// The original Kyanite palette (blue/cyan on navy).
+    pub fn kyanite() -> Theme {
+        Theme {
+            top_a: 0x263746,
+            top_b: 0x17232D,
+            top_line: 0x0E161C,
+            top_fg: 0xE8F7FA,
+            top_hover_a: 0x176F82,
+            top_hover_b: 0x125867,
+            top_hover_fg: 0xFFFFFF,
+            accent: 0x55D6E8,
+            bot_a: 0x202B35,
+            bot_b: 0x17232D,
+            bot_line: 0x303942,
+            bot_fg: 0xE8F7FA,
+            bot_fg_dim: 0x8795A0,
+            btn_hover_a: 0x2C3C49,
+            btn_hover_b: 0x233140,
+            btn_active_a: 0x176F82,
+            btn_active_b: 0x208C9C,
+            btn_border: 0x36C5D8,
+        }
+    }
+}

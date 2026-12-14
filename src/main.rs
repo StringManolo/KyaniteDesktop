@@ -1,0 +1,72 @@
+//! kyanite-desktop: the whole Kyanite desktop in one binary.
+//!
+//! * `start`    Openbox session + wallpaper manager + panel (one process)
+//! * `panel`    only the panel (also when invoked as `kyanite-panel`)
+//! * `next`, `prev`, `auto`, ... control the running session
+//!
+//! Pure Rust (x11rb, fontdue, png, jpeg-decoder): builds as a static binary
+//! for musl, for glibc and for Android (bionic), on x86/x86_64/arm32/arm64.
+//! No shell, no ImageMagick, no xdpyinfo/xprop/xrdb/xsetroot required.
+
+mod config;
+mod ctl;
+mod draw;
+mod gfx;
+mod msg;
+mod openbox;
+mod panel;
+mod session;
+mod theme;
+mod util;
+mod wallpaper;
+mod xfmt;
+
+fn main() {
+    let cli = match config::parse() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("kyanite-desktop: {}", e);
+            std::process::exit(2);
+        }
+    };
+
+    let code = match cli.cmd.as_str() {
+        "start" | "session" => report(session::run(cli.cfg)),
+        "panel" => report(panel::run(&cli.cfg)),
+        "set-wallpaper" => match cli.args.first() {
+            Some(f) => report(wallpaper::set_once(&cli.cfg, f)),
+            None => {
+                eprintln!("usage: kyanite-desktop set-wallpaper FILE");
+                2
+            }
+        },
+        "next" | "prev" | "reload" | "stop" | "status" | "list" => ctl::client(&cli.cmd),
+        "goto" | "auto" | "interval" | "mode" => {
+            let line = format!("{} {}", cli.cmd, cli.args.join(" "));
+            ctl::client(line.trim())
+        }
+        "version" => {
+            println!("kyanite-desktop {}", env!("CARGO_PKG_VERSION"));
+            0
+        }
+        "help" => {
+            println!("{}", config::USAGE);
+            0
+        }
+        other => {
+            eprintln!("kyanite-desktop: unknown command '{}' (see --help)", other);
+            2
+        }
+    };
+    std::process::exit(code);
+}
+
+fn report(r: Result<(), Box<dyn std::error::Error>>) -> i32 {
+    match r {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("kyanite-desktop: {}", e);
+            1
+        }
+    }
+}

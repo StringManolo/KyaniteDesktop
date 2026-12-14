@@ -1,0 +1,115 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # ---------------------------------------------------------------
+  # Linux: musl (static) and glibc (2.17+), x86_64 / aarch64 / armv7 / i686.
+  # cargo-zigbuild uses zig as linker, so no per-arch toolchains are needed
+  # (all dependencies are pure Rust).
+  # ---------------------------------------------------------------
+  linux:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # musl: fully static
+          - { name: linux-musl-x86_64,  target: x86_64-unknown-linux-musl,        zig: x86_64-unknown-linux-musl }
+          - { name: linux-musl-aarch64, target: aarch64-unknown-linux-musl,       zig: aarch64-unknown-linux-musl }
+          - { name: linux-musl-armv7,   target: armv7-unknown-linux-musleabihf,   zig: armv7-unknown-linux-musleabihf }
+          - { name: linux-musl-i686,    target: i686-unknown-linux-musl,          zig: i686-unknown-linux-musl }
+          # glibc: dynamic, runs on glibc >= 2.17
+          - { name: linux-gnu-x86_64,   target: x86_64-unknown-linux-gnu,         zig: x86_64-unknown-linux-gnu.2.17 }
+          - { name: linux-gnu-aarch64,  target: aarch64-unknown-linux-gnu,        zig: aarch64-unknown-linux-gnu.2.17 }
+          - { name: linux-gnu-armv7,    target: armv7-unknown-linux-gnueabihf,    zig: armv7-unknown-linux-gnueabihf.2.17 }
+          - { name: linux-gnu-i686,     target: i686-unknown-linux-gnu,           zig: i686-unknown-linux-gnu.2.17 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: mlugg/setup-zig@v1
+        with:
+          version: 0.13.0
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+      - name: Build
+        run: cargo zigbuild --release --target ${{ matrix.zig }}
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp target/${{ matrix.target }}/release/kyanite-desktop dist/kyanite-desktop-${{ matrix.name }}
+          file dist/kyanite-desktop-${{ matrix.name }} || true
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kyanite-desktop-${{ matrix.name }}
+          path: dist/*
+
+  # ---------------------------------------------------------------
+  # Android (bionic): arm64-v8a, armeabi-v7a, x86_64, x86.
+  # ---------------------------------------------------------------
+  android:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: android-aarch64, abi: arm64-v8a,   target: aarch64-linux-android }
+          - { name: android-armv7,   abi: armeabi-v7a, target: armv7-linux-androideabi }
+          - { name: android-x86_64,  abi: x86_64,      target: x86_64-linux-android }
+          - { name: android-i686,    abi: x86,         target: i686-linux-android }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+      - name: Build
+        run: cargo ndk -t ${{ matrix.abi }} build --release
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp target/${{ matrix.target }}/release/kyanite-desktop dist/kyanite-desktop-${{ matrix.name }}
+          # APK-friendly name (jniLibs/<abi>/libkyanite-desktop.so)
+          cp target/${{ matrix.target }}/release/kyanite-desktop dist/libkyanite-desktop-${{ matrix.name }}.so
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kyanite-desktop-${{ matrix.name }}
+          path: dist/*
+
+  # ---------------------------------------------------------------
+  # Release (tags v*): all binaries + wallpapers.
+  # ---------------------------------------------------------------
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Wallpapers and checksums
+        run: |
+          tar czf dist/kyanite-desktop-wallpapers.tar.gz art
+          cd dist && sha256sum * > SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
