@@ -8,13 +8,17 @@
 //! for musl, for glibc and for Android (bionic), on x86/x86_64/arm32/arm64.
 //! No shell, no ImageMagick, no xdpyinfo/xprop/xrdb/xsetroot required.
 
+mod apps;
 mod config;
 mod ctl;
+mod deps;
 mod draw;
 mod gfx;
+mod menus;
 mod msg;
 mod openbox;
 mod panel;
+mod popup;
 mod session;
 mod theme;
 mod util;
@@ -44,6 +48,13 @@ fn main() {
         "goto" | "auto" | "interval" | "mode" => {
             let line = format!("{} {}", cli.cmd, cli.args.join(" "));
             ctl::client(line.trim())
+        }
+        "deps" => {
+            if deps::ensure(&cli.cfg) {
+                0
+            } else {
+                1
+            }
         }
         "version" => {
             println!("kyanite-desktop {}", env!("CARGO_PKG_VERSION"));

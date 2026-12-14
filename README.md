@@ -1,6 +1,5 @@
 # KyaniteDesktop
 
-<!-- ![Japan inspired wallpaper](./art/kyawall3.png) -->
 ![screenshot](./art/kya_screenshot.jpg)
 
 The Kyanite desktop in **one static binary** written in Rust: Openbox session
@@ -22,6 +21,17 @@ manager, wallpaper manager and panel. No shell, no ImageMagick, no
 | `wallpaper` | decodes PNG/JPEG, renders (blur / fill / fit) and sets the root pixmap; slideshow, resolution changes (debounced) |
 | `panel` | top bar (menus, user, clock) and bottom bar (taskbar, pager), EWMH struts, 2 themes (`dojo`, `kyanite`) |
 | `ctl` | unix-socket control of the running session |
+| `deps` | on Kyanite (hostname contains `yanit`) installs Openbox + curl with `kpkg add curl openbox --force` when Openbox is missing (runs `kpkg update` and retries if it fails) |
+
+## Panel features
+
+* **Menus**: *Applications* (generated from the installed `.desktop` files, grouped
+  by category, long menus scroll with the wheel or the arrows), *Places* (opens the file
+  manager, or a terminal in the folder) and *System* (wallpaper controls, reload, quit).
+* **Launcher** (`>_`) for the terminal, **show desktop** button.
+* **Taskbar**: click = focus / minimise, middle click = close, right click = window menu
+  (minimise/restore, maximise, move to desktop, close). Wheel over the bar switches desktop.
+* Escape or a click outside closes menus. No shell is used to launch anything.
 
 ## Platforms (CI builds all of them)
 

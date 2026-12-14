@@ -23,6 +23,8 @@ use crate::draw::{Canvas, Text};
 use crate::theme::Theme;
 use crate::xfmt::{self, Fmt};
 
+mod menu;
+
 const FONT: &[u8] = include_bytes!("../assets/font.ttf");
 const MENUS: [&str; 3] = ["Applications", "Places", "System"];
 const ALL_DESKTOPS: u32 = 0xFFFF_FFFF;
@@ -51,6 +53,10 @@ x11rb::atom_manager! {
         _NET_WM_WINDOW_TYPE_SPLASH,
         _NET_WM_STRUT,
         _NET_WM_STRUT_PARTIAL,
+        _NET_SHOWING_DESKTOP,
+        _NET_CLOSE_WINDOW,
+        _NET_WM_STATE_MAXIMIZED_VERT,
+        _NET_WM_STATE_MAXIMIZED_HORZ,
     }
 }
 
@@ -154,10 +160,13 @@ fn set_struts(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HitKind {
     Menu(usize),
+    Launcher(usize),
+    ShowDesktop,
     Window(u32),
     Desktop(u32),
 }
 
+#[derive(Clone, Copy)]
 struct Hit {
     x: i32,
     w: i32,
@@ -168,6 +177,7 @@ struct Task {
     id: u32,
     title: String,
     hidden: bool,
+    maximized: bool,
 }
 
 struct Bar {
@@ -308,6 +318,10 @@ impl Bar {
         Ok(())
     }
 
+    fn hit_full(&self, x: i32) -> Option<Hit> {
+        self.hits.iter().find(|h| x >= h.x && x < h.x + h.w).copied()
+    }
+
     fn hit_at(&self, x: i32) -> Option<HitKind> {
         self.hits
             .iter()
@@ -358,6 +372,21 @@ fn draw_top(bar: &mut Bar, th: &Theme, text: &mut Text, scale: f32, clock: &str,
         x += iw;
     }
 
+    // Launcher: terminal.
+    x += pad;
+    {
+        let label = ">_";
+        let iw = text.measure(label) + 2 * pad;
+        let kind = HitKind::Launcher(0);
+        let hov = bar.hover == Some(kind);
+        if hov {
+            bar.cv.vgrad(x, 1, iw, h - 2, th.top_hover_a, th.top_hover_b);
+        }
+        let col = if hov { th.top_hover_fg } else { th.accent };
+        text.draw(&mut bar.cv, x + pad, base, label, col);
+        bar.hits.push(Hit { x, w: iw, kind });
+    }
+
     let cw = text.measure(clock);
     text.draw(&mut bar.cv, w - pad - cw, base, clock, th.top_fg);
     let uw = text.measure(user);
@@ -373,6 +402,7 @@ fn draw_bottom(
     active: u32,
     n_desk: u32,
     cur_desk: u32,
+    showing: bool,
 ) {
     let w = bar.w as i32;
     let h = bar.h as i32;
@@ -404,8 +434,21 @@ fn draw_bottom(
         x += bh + gap;
     }
 
+    // "Show desktop" button, left aligned.
+    {
+        let kind = HitKind::ShowDesktop;
+        let hov = bar.hover == Some(kind);
+        draw_button(&mut bar.cv, pad, m, bh, bh, th, showing, hov);
+        let ic = (bh as f32 * 0.5).round() as i32;
+        let ix = pad + (bh - ic) / 2;
+        let iy = m + (bh - ic) / 2;
+        bar.cv.border(ix, iy, ic, ic * 3 / 4 + 1, th.bot_fg_dim);
+        bar.cv.rect(ix, iy, ic, (ic / 4).max(2), th.bot_fg_dim);
+        bar.hits.push(Hit { x: pad, w: bh, kind });
+    }
+
     // Window buttons.
-    let x0 = pad;
+    let x0 = pad + bh + 2 * gap;
     let x1 = pager_x - 2 * pad;
     let count = tasks.len() as i32;
     if count > 0 && x1 > x0 {
@@ -456,6 +499,12 @@ struct Panel {
     dirty_top: bool,
     dirty_bottom: bool,
     dirty_geom: bool,
+    cfg: Config,
+    bar_h: u16,
+    menus: Vec<crate::popup::Popup>,
+    catcher: u32,
+    esc: u8,
+    showing: bool,
 }
 
 impl Panel {
@@ -501,6 +550,16 @@ impl Panel {
         .first()
         .copied()
         .unwrap_or(0);
+        self.showing = prop_u32s(
+            &self.conn,
+            self.root,
+            self.atoms._NET_SHOWING_DESKTOP,
+            AtomEnum::CARDINAL,
+        )
+        .first()
+        .copied()
+        .unwrap_or(0)
+            != 0;
     }
 
     fn refresh_tasks(&mut self) {
@@ -555,6 +614,8 @@ impl Panel {
                 id,
                 title,
                 hidden: states.contains(&self.atoms._NET_WM_STATE_HIDDEN),
+                maximized: states.contains(&self.atoms._NET_WM_STATE_MAXIMIZED_VERT)
+                    && states.contains(&self.atoms._NET_WM_STATE_MAXIMIZED_HORZ),
             });
         }
         self.watched.retain(|w| ids.contains(w));
@@ -571,6 +632,7 @@ impl Panel {
         let a_desk = self.atoms._NET_WM_DESKTOP;
         let a_type = self.atoms._NET_WM_WINDOW_TYPE;
         let a_wmname: u32 = AtomEnum::WM_NAME.into();
+        let a_show = self.atoms._NET_SHOWING_DESKTOP;
 
         if win == self.root {
             if atom == a_list {
@@ -579,7 +641,7 @@ impl Panel {
             } else if atom == a_active {
                 self.refresh_active();
                 self.dirty_bottom = true;
-            } else if atom == a_cur || atom == a_num {
+            } else if atom == a_cur || atom == a_num || atom == a_show {
                 self.refresh_desktops();
                 self.refresh_tasks();
                 self.dirty_bottom = true;
@@ -622,58 +684,30 @@ impl Panel {
         }
     }
 
-    fn click(&mut self, win: u32, x: i32) {
-        let kind = match self.kind_at(win, x) {
-            Some(k) => k,
-            None => return,
-        };
-        match kind {
-            HitKind::Window(id) => {
-                let hidden = self
-                    .tasks
-                    .iter()
-                    .find(|t| t.id == id)
-                    .map_or(false, |t| t.hidden);
-                if id == self.active && !hidden {
-                    // Minimise (ICCCM WM_CHANGE_STATE -> IconicState).
-                    self.send_root_msg(id, self.atoms.WM_CHANGE_STATE, [3, 0, 0, 0, 0]);
-                } else {
-                    self.send_root_msg(id, self.atoms._NET_ACTIVE_WINDOW, [2, 0, 0, 0, 0]);
-                }
-            }
-            HitKind::Desktop(i) => {
-                self.send_root_msg(self.root, self.atoms._NET_CURRENT_DESKTOP, [i, 0, 0, 0, 0]);
-            }
-            HitKind::Menu(_) => {
-                // Menus arrive in the next milestone.
-            }
-        }
-    }
-
     fn on_event(&mut self, ev: Event) {
         match ev {
             Event::Expose(e) => {
                 if e.count == 0 {
-                    if let Some(b) = self.top.as_ref() {
-                        if b.win == e.window {
-                            present(&self.conn, b, self.fmt);
-                        }
-                    }
-                    if let Some(b) = self.bottom.as_ref() {
-                        if b.win == e.window {
-                            present(&self.conn, b, self.fmt);
-                        }
-                    }
+                    self.expose(e.window);
                 }
             }
             Event::MotionNotify(e) => {
-                let k = self.kind_at(e.event, e.event_x as i32);
-                self.set_hover(e.event, k);
+                if !self.menu_motion(e.event, e.event_y as i32) {
+                    let k = self.kind_at(e.event, e.event_x as i32);
+                    self.set_hover(e.event, k);
+                }
             }
-            Event::LeaveNotify(e) => self.set_hover(e.event, None),
+            Event::LeaveNotify(e) => {
+                if !self.menu_leave(e.event) {
+                    self.set_hover(e.event, None);
+                }
+            }
             Event::ButtonPress(e) => {
-                if e.detail == 1 {
-                    self.click(e.event, e.event_x as i32);
+                self.on_press(e.event, e.event_x as i32, e.event_y as i32, e.detail);
+            }
+            Event::KeyPress(e) => {
+                if self.catcher != 0 && e.detail == self.esc {
+                    self.close_menus();
                 }
             }
             Event::PropertyNotify(e) => self.on_property(e.window, e.atom),
@@ -701,6 +735,7 @@ impl Panel {
         }
         self.sw = geo.width;
         self.sh = geo.height;
+        self.close_menus();
         if let Some(b) = self.top.as_mut() {
             let _ = b.resize(&self.conn, &self.atoms, geo.width, geo.height);
         }
@@ -737,6 +772,7 @@ impl Panel {
                 self.active,
                 self.n_desk,
                 self.cur_desk,
+                self.showing,
             );
             present(&self.conn, &bar, self.fmt);
             self.bottom = Some(bar);
@@ -768,6 +804,27 @@ impl Panel {
 // ------------------------------------------------------------
 // main
 // ------------------------------------------------------------
+
+fn find_keycode(conn: &RustConnection, setup: &Setup, keysym: u32) -> u8 {
+    let min = setup.min_keycode;
+    let max = setup.max_keycode;
+    if max < min {
+        return 9;
+    }
+    let reply = conn
+        .get_keyboard_mapping(min, max - min + 1)
+        .ok()
+        .and_then(|c| c.reply().ok());
+    if let Some(r) = reply {
+        let per = r.keysyms_per_keycode.max(1) as usize;
+        for (i, chunk) in r.keysyms.chunks(per).enumerate() {
+            if chunk.contains(&keysym) {
+                return min.saturating_add(i as u8);
+            }
+        }
+    }
+    9
+}
 
 pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
     let (conn, screen_num) = RustConnection::connect(None)?;
@@ -875,6 +932,12 @@ pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
         n_desk: 1,
         clock: String::new(),
         user: user_name(),
+        cfg: cfg.clone(),
+        bar_h,
+        menus: Vec::new(),
+        catcher: 0,
+        esc: find_keycode(&conn, &setup, 0xff1b),
+        showing: false,
         dirty_top: true,
         dirty_bottom: true,
         dirty_geom: false,

@@ -18,6 +18,7 @@ Commands:
   mode blur|fill|fit  wallpaper rendering mode
   reload              regenerate Openbox config and reconfigure
   list | status       show wallpapers / session state
+  deps                install Openbox with kpkg if missing (Kyanite only)
   stop                stop the desktop
 
 Options:
@@ -31,6 +32,7 @@ Options:
 
 Config file (key = value): ~/.config/kyanite/desktop.conf
   theme, scale, top, bottom, start_panel, start_terminal, terminal, openbox,
+  file_manager, auto_install, kpkg_packages,
   x_wait, wallpaper_dir, wallpaper_url, wallpaper_remote_count,
   wallpaper_auto, wallpaper_interval, wallpaper_mode, wallpaper_random";
 
@@ -71,6 +73,9 @@ pub struct Config {
     pub start_terminal: bool,
     pub terminal: String,
     pub openbox: String,
+    pub file_manager: String,
+    pub auto_install: bool,
+    pub kpkg_packages: String,
     pub x_wait: u64,
     // Wallpapers
     pub wallpaper_dir: String,
@@ -121,6 +126,9 @@ impl Config {
             start_terminal: true,
             terminal: "xterm".to_string(),
             openbox: "openbox".to_string(),
+            file_manager: String::new(),
+            auto_install: true,
+            kpkg_packages: "curl openbox".to_string(),
             x_wait: 30,
             wallpaper_dir: format!("{}/Pictures/Wallpapers", util::home()),
             wallpaper_url:
@@ -153,6 +161,9 @@ impl Config {
             }
             "terminal" => self.terminal = v.to_string(),
             "openbox" => self.openbox = v.to_string(),
+            "file_manager" => self.file_manager = v.to_string(),
+            "auto_install" => self.auto_install = parse_bool(v).unwrap_or(self.auto_install),
+            "kpkg_packages" => self.kpkg_packages = v.to_string(),
             "x_wait" => {
                 if let Ok(n) = v.parse::<u64>() {
                     self.x_wait = n;

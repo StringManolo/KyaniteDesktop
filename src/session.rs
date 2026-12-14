@@ -19,7 +19,7 @@ use x11rb::wrapper::ConnectionExt as _;
 use crate::config::Config;
 use crate::msg::SessionMsg;
 use crate::wallpaper::WallMsg;
-use crate::{ctl, openbox, panel, util, wallpaper};
+use crate::{ctl, deps, openbox, panel, util, wallpaper};
 
 // ------------------------------------------------------------
 // Signals (self-pipe)
@@ -299,6 +299,9 @@ pub fn run(cfg: Config) -> Result<(), Box<dyn Error>> {
     let listener = ctl::bind(&sock)?; // single instance
 
     eprintln!("[Desktop] Kyanite Desktop {}", env!("CARGO_PKG_VERSION"));
+
+    // First run on Kyanite: install Openbox (+curl) with kpkg if missing.
+    deps::ensure(&cfg);
 
     let (conn, sn) = match wait_for_x(cfg.x_wait) {
         Ok(c) => c,

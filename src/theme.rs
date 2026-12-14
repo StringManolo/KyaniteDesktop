@@ -23,6 +23,14 @@ pub struct Theme {
     pub btn_active_a: u32,
     pub btn_active_b: u32,
     pub btn_border: u32,
+    // Popup menus
+    pub menu_bg: u32,
+    pub menu_fg: u32,
+    pub menu_border: u32,
+    pub menu_sep: u32,
+    pub menu_hi_a: u32,
+    pub menu_hi_b: u32,
+    pub menu_hi_fg: u32,
 }
 
 impl Theme {
@@ -54,6 +62,13 @@ impl Theme {
             btn_active_a: 0xA9A59D,
             btn_active_b: 0xC7C3BB,
             btn_border: 0x8C8880,
+            menu_bg: 0x2F2E2B,
+            menu_fg: 0xE6E2DA,
+            menu_border: 0x1A1918,
+            menu_sep: 0x4A4842,
+            menu_hi_a: 0xE8703A,
+            menu_hi_b: 0xC9582A,
+            menu_hi_fg: 0xFFFFFF,
         }
     }
 
@@ -78,6 +93,13 @@ impl Theme {
             btn_active_a: 0x176F82,
             btn_active_b: 0x208C9C,
             btn_border: 0x36C5D8,
+            menu_bg: 0x202B35,
+            menu_fg: 0xE0EAF0,
+            menu_border: 0x263746,
+            menu_sep: 0x303942,
+            menu_hi_a: 0x176F82,
+            menu_hi_b: 0x125867,
+            menu_hi_fg: 0xFFFFFF,
         }
     }
 }

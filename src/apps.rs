@@ -1,0 +1,195 @@
+//! .desktop entries, command-line cleanup and process spawning.
+//! No shell is involved anywhere (in Kyanite /bin/sh is not a shell).
+
+use std::collections::HashSet;
+use std::fs;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use crate::util;
+
+pub struct App {
+    pub name: String,
+    pub exec: Vec<String>,
+    pub terminal: bool,
+    pub cats: Vec<String>,
+}
+
+/// Menu groups: label and the freedesktop categories that map to it.
+pub const GROUPS: [(&str, &[&str]); 8] = [
+    ("Accessories", &["Utility"]),
+    ("Development", &["Development"]),
+    ("Games", &["Game"]),
+    ("Graphics", &["Graphics"]),
+    ("Internet", &["Network", "WebBrowser", "Email"]),
+    ("Multimedia", &["AudioVideo", "Audio", "Video"]),
+    ("Office", &["Office"]),
+    ("System Tools", &["System", "Settings"]),
+];
+
+pub fn group_of(app: &App) -> usize {
+    for (i, (_, cats)) in GROUPS.iter().enumerate() {
+        if app.cats.iter().any(|c| cats.contains(&c.as_str())) {
+            return i;
+        }
+    }
+    GROUPS.len()
+}
+
+fn app_dirs() -> Vec<String> {
+    let mut v = Vec::new();
+    match std::env::var("XDG_DATA_HOME") {
+        Ok(d) if !d.is_empty() => v.push(format!("{}/applications", d.trim_end_matches('/'))),
+        _ => v.push(format!("{}/.local/share/applications", util::home())),
+    }
+    let xdg = std::env::var("XDG_DATA_DIRS")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".to_string());
+    for d in xdg.split(':') {
+        if !d.is_empty() {
+            v.push(format!("{}/applications", d.trim_end_matches('/')));
+        }
+    }
+    v
+}
+
+/// Split an Exec= line and drop the %f/%u/... field codes.
+fn clean_exec(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for tok in util::split_args(s) {
+        let mut t = String::new();
+        let mut chars = tok.chars();
+        while let Some(c) = chars.next() {
+            if c == '%' {
+                if let Some('%') = chars.next() {
+                    t.push('%');
+                }
+            } else {
+                t.push(c);
+            }
+        }
+        if !t.is_empty() {
+            out.push(t);
+        }
+    }
+    out
+}
+
+fn parse(path: &Path) -> Option<App> {
+    let s = fs::read_to_string(path).ok()?;
+    let mut in_entry = false;
+    let mut name: Option<String> = None;
+    let mut exec: Option<String> = None;
+    let mut terminal = false;
+    let mut hidden = false;
+    let mut typ = "Application".to_string();
+    let mut cats: Vec<String> = Vec::new();
+    for line in s.lines() {
+        let l = line.trim();
+        if l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        if l.starts_with('[') {
+            in_entry = l == "[Desktop Entry]";
+            continue;
+        }
+        if !in_entry {
+            continue;
+        }
+        if let Some((k, v)) = l.split_once('=') {
+            let v = v.trim();
+            match k.trim() {
+                "Name" => {
+                    if name.is_none() {
+                        name = Some(v.to_string());
+                    }
+                }
+                "Exec" => exec = Some(v.to_string()),
+                "Terminal" => terminal = v == "true",
+                "NoDisplay" | "Hidden" => {
+                    if v == "true" {
+                        hidden = true;
+                    }
+                }
+                "Type" => typ = v.to_string(),
+                "Categories" => {
+                    cats = v
+                        .split(';')
+                        .filter(|c| !c.is_empty())
+                        .map(|c| c.to_string())
+                        .collect()
+                }
+                _ => {}
+            }
+        }
+    }
+    if hidden || typ != "Application" {
+        return None;
+    }
+    let exec = clean_exec(&exec?);
+    if exec.is_empty() {
+        return None;
+    }
+    Some(App {
+        name: name?,
+        exec,
+        terminal,
+        cats,
+    })
+}
+
+/// All visible applications (user entries hide system ones with the same id).
+pub fn load() -> Vec<App> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut apps = Vec::new();
+    for dir in app_dirs() {
+        if let Ok(rd) = fs::read_dir(&dir) {
+            let mut files: Vec<_> = rd.flatten().collect();
+            files.sort_by_key(|e| e.file_name());
+            for e in files {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if !name.ends_with(".desktop") || !seen.insert(name) {
+                    continue;
+                }
+                if let Some(a) = parse(&e.path()) {
+                    apps.push(a);
+                }
+            }
+        }
+    }
+    apps
+}
+
+/// `xterm -e prog args...`
+pub fn in_terminal(term: &str, argv: &[String]) -> Vec<String> {
+    let mut t = util::split_args(term);
+    t.push("-e".to_string());
+    t.extend(argv.iter().cloned());
+    t
+}
+
+/// Run a program detached (own process group), reaping it in a thread.
+pub fn spawn(argv: &[String], cwd: Option<&str>) {
+    if argv.is_empty() {
+        return;
+    }
+    let mut cmd = Command::new(&argv[0]);
+    cmd.args(&argv[1..])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd.process_group(0);
+    if let Some(d) = cwd {
+        cmd.current_dir(d);
+    }
+    match cmd.spawn() {
+        Ok(mut c) => {
+            std::thread::spawn(move || {
+                let _ = c.wait();
+            });
+        }
+        Err(e) => eprintln!("[Panel] cannot run {}: {}", argv[0], e),
+    }
+}
