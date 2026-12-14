@@ -1,6 +1,7 @@
 # KyaniteDesktop
 
-![Japan inspired wallpaper](./art/kyawall3.png)
+<!-- ![Japan inspired wallpaper](./art/kyawall3.png) -->
+![screenshot](./art/kya_screenshot.jpg)
 
 The Kyanite desktop in **one static binary** written in Rust: Openbox session
 manager, wallpaper manager and panel. No shell, no ImageMagick, no
