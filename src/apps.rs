@@ -170,8 +170,20 @@ pub fn in_terminal(term: &str, argv: &[String]) -> Vec<String> {
     t
 }
 
-/// Run a program detached (own process group), reaping it in a thread.
+/// Run a program: through the launch agent when one is configured (native
+/// desktop outside the rootfs), otherwise directly.
 pub fn spawn(argv: &[String], cwd: Option<&str>) {
+    if argv.is_empty() {
+        return;
+    }
+    if crate::agent::request(argv, cwd) {
+        return;
+    }
+    spawn_local(argv, cwd);
+}
+
+/// Run a program detached (own process group), reaping it in a thread.
+pub fn spawn_local(argv: &[String], cwd: Option<&str>) {
     if argv.is_empty() {
         return;
     }

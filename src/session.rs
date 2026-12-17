@@ -77,7 +77,7 @@ fn wait_for_x(secs: u64) -> Result<(RustConnection, usize), String> {
     let start = Instant::now();
     let mut warned = false;
     loop {
-        match RustConnection::connect(None) {
+        match crate::xconn::connect() {
             Ok(c) => return Ok(c),
             Err(e) => {
                 if start.elapsed() >= Duration::from_secs(secs) {
@@ -257,6 +257,9 @@ fn start_terminal(cfg: &Config) -> Option<i32> {
     if argv.is_empty() {
         return None;
     }
+    if crate::agent::request(&argv, None) {
+        return None; // started inside the rootfs by the agent
+    }
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]);
     if argv[0].rsplit('/').next() == Some("xterm") && argv.len() == 1 {
@@ -301,7 +304,9 @@ pub fn run(cfg: Config) -> Result<(), Box<dyn Error>> {
     eprintln!("[Desktop] Kyanite Desktop {}", env!("CARGO_PKG_VERSION"));
 
     // First run on Kyanite: install Openbox (+curl) with kpkg if missing.
-    deps::ensure(&cfg);
+    if cfg.start_wm {
+        deps::ensure(&cfg);
+    }
 
     let (conn, sn) = match wait_for_x(cfg.x_wait) {
         Ok(c) => c,
@@ -322,7 +327,21 @@ pub fn run(cfg: Config) -> Result<(), Box<dyn Error>> {
     // Window manager.
     let ob_pid = Arc::new(AtomicI32::new(0));
     let stop = Arc::new(AtomicBool::new(false));
-    supervise_openbox(cfg.openbox.clone(), Arc::clone(&ob_pid), Arc::clone(&stop));
+    if cfg.start_wm {
+        supervise_openbox(cfg.openbox.clone(), Arc::clone(&ob_pid), Arc::clone(&stop));
+    } else if cfg.agent_wm {
+        // Embedded: the window manager lives inside the rootfs; the launch agent starts it for us.
+        let mut argv = util::split_args(&cfg.openbox);
+        if !argv.is_empty() {
+            let is_ob = argv[0].rsplit('/').next() == Some("openbox");
+            if is_ob && !argv.iter().any(|a| a == "--replace") {
+                argv.push("--replace".to_string());
+            }
+            if !crate::agent::request(&argv, None) {
+                eprintln!("[Desktop] cannot reach the launch agent to start the window manager");
+            }
+        }
+    }
     if wait_for_wm(&conn, root, 10) {
         eprintln!("[Desktop] window manager ready");
     } else {

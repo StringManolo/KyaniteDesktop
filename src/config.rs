@@ -18,6 +18,7 @@ Commands:
   mode blur|fill|fit  wallpaper rendering mode
   reload              regenerate Openbox config and reconfigure
   list | status       show wallpapers / session state
+  agent               run the launch agent (inside the rootfs)
   deps                install Openbox with kpkg if missing (Kyanite only)
   stop                stop the desktop
 
@@ -26,6 +27,8 @@ Options:
   --display D         X display (default: $DISPLAY or 127.0.0.1:1)
   --theme NAME        panel theme: dojo | kyanite
   --scale N           panel scale factor, 0.5 - 4.0
+  --x11-socket PATH   connect to the X server through this unix socket
+  --agent-socket PATH launch programs through the agent at this socket
   --no-top, --no-bottom, --no-panel
   -V, --version       print version
   -h, --help          print this help
@@ -33,7 +36,7 @@ Options:
 Config file (key = value): ~/.config/kyanite/desktop.conf
   theme, scale, top, bottom, start_panel, start_terminal, terminal, openbox,
   file_manager, auto_install, kpkg_packages,
-  x_wait, wallpaper_dir, wallpaper_url, wallpaper_remote_count,
+  x_wait, start_wm, agent_wm, x11_socket, agent_socket, wallpaper_system_dir, wallpaper_dir, wallpaper_url, wallpaper_remote_count,
   wallpaper_auto, wallpaper_interval, wallpaper_mode, wallpaper_random";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -77,8 +80,13 @@ pub struct Config {
     pub auto_install: bool,
     pub kpkg_packages: String,
     pub x_wait: u64,
+    pub start_wm: bool,
+    pub agent_wm: bool,
+    pub x11_socket: String,
+    pub agent_socket: String,
     // Wallpapers
     pub wallpaper_dir: String,
+    pub wallpaper_system_dir: String,
     pub wallpaper_url: String,
     pub wallpaper_remote_count: u32,
     pub wp_auto: bool,
@@ -130,7 +138,12 @@ impl Config {
             auto_install: true,
             kpkg_packages: "curl openbox".to_string(),
             x_wait: 30,
+            start_wm: true,
+            agent_wm: false,
+            x11_socket: String::new(),
+            agent_socket: String::new(),
             wallpaper_dir: format!("{}/Pictures/Wallpapers", util::home()),
+            wallpaper_system_dir: "/usr/share/kyanite-desktop/wallpapers".to_string(),
             wallpaper_url:
                 "https://raw.githubusercontent.com/stringmanolo/KyaniteDesktop/main/art"
                     .to_string(),
@@ -169,6 +182,11 @@ impl Config {
                     self.x_wait = n;
                 }
             }
+            "start_wm" => self.start_wm = parse_bool(v).unwrap_or(self.start_wm),
+            "agent_wm" => self.agent_wm = parse_bool(v).unwrap_or(self.agent_wm),
+            "x11_socket" => self.x11_socket = util::expand_tilde(v),
+            "agent_socket" => self.agent_socket = util::expand_tilde(v),
+            "wallpaper_system_dir" => self.wallpaper_system_dir = util::expand_tilde(v),
             "wallpaper_dir" => self.wallpaper_dir = util::expand_tilde(v),
             "wallpaper_url" => self.wallpaper_url = v.trim_end_matches('/').to_string(),
             "wallpaper_remote_count" => {
@@ -284,6 +302,12 @@ pub fn parse() -> Result<Cli, String> {
                 let v = it.next().ok_or("--scale needs a value")?;
                 cfg.apply("scale", &v);
             }
+            "--x11-socket" => {
+                cfg.x11_socket = it.next().ok_or("--x11-socket needs a value")?;
+            }
+            "--agent-socket" => {
+                cfg.agent_socket = it.next().ok_or("--agent-socket needs a value")?;
+            }
             "--no-top" => cfg.top = false,
             "--no-bottom" => cfg.bottom = false,
             "--no-panel" => cfg.start_panel = false,
@@ -310,6 +334,27 @@ pub fn parse() -> Result<Cli, String> {
 
     if std::env::var("DISPLAY").map(|d| d.is_empty()).unwrap_or(true) {
         std::env::set_var("DISPLAY", "127.0.0.1:1");
+    }
+    if !cfg.x11_socket.is_empty() && std::env::var("KYANITE_X11_SOCKET").is_err() {
+        std::env::set_var("KYANITE_X11_SOCKET", &cfg.x11_socket);
+    }
+    if cfg.agent_socket.is_empty() {
+        if let Ok(a) = std::env::var("KYANITE_AGENT_SOCK") {
+            cfg.agent_socket = a;
+        }
+    }
+    // Embedded use (KyaniteAndroid): the app sets these for the native process only; the config file is shared
+    // with the programs running inside the rootfs, so they must not live there.
+    if std::env::var("KYANITE_START_WM").map(|v| v == "0").unwrap_or(false) {
+        cfg.start_wm = false;
+    }
+    if std::env::var("KYANITE_AGENT_WM").map(|v| v == "1").unwrap_or(false) {
+        cfg.agent_wm = true;
+    }
+    if let Ok(d) = std::env::var("KYANITE_WALLPAPER_SYSTEM_DIR") {
+        if !d.is_empty() {
+            cfg.wallpaper_system_dir = d;
+        }
     }
     if cmd.is_empty() {
         cmd = "start".to_string();

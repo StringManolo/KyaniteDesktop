@@ -827,7 +827,7 @@ fn find_keycode(conn: &RustConnection, setup: &Setup, keysym: u32) -> u8 {
 }
 
 pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
-    let (conn, screen_num) = RustConnection::connect(None)?;
+    let (conn, screen_num) = crate::xconn::connect()?;
     let conn = Arc::new(conn);
     let setup = conn.setup().clone();
     let screen = setup.roots[screen_num].clone();

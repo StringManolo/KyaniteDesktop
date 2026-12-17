@@ -22,7 +22,7 @@ use crate::msg::SessionMsg;
 use crate::util;
 use crate::xfmt::{self, Fmt};
 
-pub const SYSTEM_DIR: &str = "/usr/share/kyanite-desktop/wallpapers";
+pub const DEFAULT_SYSTEM_DIR: &str = "/usr/share/kyanite-desktop/wallpapers";
 
 pub enum WallMsg {
     Next,
@@ -44,7 +44,7 @@ fn is_image(name: &str) -> bool {
 /// file name. A file name found in the user dir hides the system one.
 pub fn scan(cfg: &Config) -> Vec<PathBuf> {
     let mut by_name: HashMap<String, PathBuf> = HashMap::new();
-    for dir in [cfg.wallpaper_dir.as_str(), SYSTEM_DIR] {
+    for dir in [cfg.wallpaper_dir.as_str(), cfg.wallpaper_system_dir.as_str()] {
         if let Ok(rd) = std::fs::read_dir(dir) {
             for e in rd.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
@@ -294,7 +294,7 @@ fn run(
     status: Arc<Mutex<String>>,
     notify: Sender<SessionMsg>,
 ) -> Result<(), Box<dyn Error>> {
-    let (conn, sn) = RustConnection::connect(None)?;
+    let (conn, sn) = crate::xconn::connect()?;
     let conn = Arc::new(conn);
     let setup = conn.setup().clone();
     let screen = setup.roots[sn].clone();
@@ -451,7 +451,7 @@ pub fn spawn(
 
 /// One-shot: set the wallpaper and exit (the pixmap is kept by the server).
 pub fn set_once(cfg: &Config, file: &str) -> Result<(), Box<dyn Error>> {
-    let (conn, sn) = RustConnection::connect(None)?;
+    let (conn, sn) = crate::xconn::connect()?;
     let setup = conn.setup().clone();
     let screen = setup.roots[sn].clone();
     let fmt = xfmt::detect(&setup, &screen)?;

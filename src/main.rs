@@ -8,6 +8,7 @@
 //! for musl, for glibc and for Android (bionic), on x86/x86_64/arm32/arm64.
 //! No shell, no ImageMagick, no xdpyinfo/xprop/xrdb/xsetroot required.
 
+mod agent;
 mod apps;
 mod config;
 mod ctl;
@@ -23,6 +24,7 @@ mod session;
 mod theme;
 mod util;
 mod wallpaper;
+mod xconn;
 mod xfmt;
 
 fn main() {
@@ -33,6 +35,10 @@ fn main() {
             std::process::exit(2);
         }
     };
+
+    if cli.cmd != "agent" {
+        agent::set_client(&cli.cfg.agent_socket);
+    }
 
     let code = match cli.cmd.as_str() {
         "start" | "session" => report(session::run(cli.cfg)),
@@ -48,6 +54,22 @@ fn main() {
         "goto" | "auto" | "interval" | "mode" => {
             let line = format!("{} {}", cli.cmd, cli.args.join(" "));
             ctl::client(line.trim())
+        }
+        "agent" => {
+            let path = if !cli.cfg.agent_socket.is_empty() {
+                cli.cfg.agent_socket.clone()
+            } else if let Some(d) = util::shared_dir() {
+                format!("{}/agent.sock", d)
+            } else {
+                format!("{}/kyanite-agent-{}.sock", util::tmp_dir(), util::uid())
+            };
+            match agent::serve(&path) {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("kyanite-desktop: {}", e);
+                    1
+                }
+            }
         }
         "deps" => {
             if deps::ensure(&cli.cfg) {

@@ -1,0 +1,99 @@
+name: gui-test
+
+# Headless end-to-end test: Xvfb + Openbox + the real binary, with simulated
+# mouse clicks on the panel. Screenshots are uploaded as artifacts, so the
+# panel can be checked without a phone.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  gui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb openbox xdotool x11-utils imagemagick fonts-dejavu-core
+
+      - name: Build
+        run: cargo build --release
+
+      - name: Start X + desktop
+        run: |
+          mkdir -p shots ~/Pictures/Wallpapers ~/.config/kyanite ~/.local/share/applications
+          export DISPLAY=:99
+          Xvfb :99 -screen 0 1280x720x24 >xvfb.log 2>&1 &
+          sleep 2
+          convert -size 1280x720 gradient:'#264660-#0b1620' ~/Pictures/Wallpapers/test1.png
+          cat > ~/.config/kyanite/desktop.conf <<'CONF'
+          start_terminal = false
+          wallpaper_auto = false
+          CONF
+          cat > ~/.local/share/applications/demo.desktop <<'DESK'
+          [Desktop Entry]
+          Type=Application
+          Name=Demo Tool
+          Exec=true
+          Categories=Utility;
+          DESK
+          ./target/release/kyanite-desktop > session.log 2>&1 &
+          sleep 6
+          cat session.log
+          ./target/release/kyanite-desktop status
+
+      - name: Panel is there
+        run: |
+          export DISPLAY=:99
+          xdotool search --name Kyanite-Top-Panel | head -1 | tee top.id
+          xdotool search --name Kyanite-Bottom-Panel | head -1 | tee bottom.id
+          test -s top.id && test -s bottom.id
+          xprop -id "$(cat top.id)" _NET_WM_STRUT_PARTIAL
+          import -window root shots/01-desktop.png
+
+      - name: Click Applications menu
+        run: |
+          export DISPLAY=:99
+          # "Applications" is the first entry after the logo on the top bar
+          xdotool mousemove 60 13 click 1
+          sleep 1
+          import -window root shots/02-applications-open.png
+          # hover the first group ("Accessories") to open the submenu
+          xdotool mousemove 60 70
+          sleep 1
+          import -window root shots/03-submenu.png
+          # the menu must have changed the screen
+          DIFF=$(compare -metric AE shots/01-desktop.png shots/02-applications-open.png null: 2>&1 || true)
+          echo "pixels changed by menu: $DIFF"
+          test "${DIFF%.*}" -gt 1000
+          # Escape closes it
+          xdotool key Escape
+          sleep 1
+          import -window root shots/04-closed.png
+
+      - name: Click System menu and window actions
+        run: |
+          export DISPLAY=:99
+          ./target/release/kyanite-desktop mode fill
+          sleep 2
+          import -window root shots/05-mode-fill.png
+          ./target/release/kyanite-desktop status | tee status.txt
+          grep -q "mode=fill" status.txt
+          ./target/release/kyanite-desktop stop
+          sleep 2
+          ! ./target/release/kyanite-desktop status
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gui-test
+          path: |
+            shots/
+            session.log
+            xvfb.log

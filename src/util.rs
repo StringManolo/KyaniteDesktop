@@ -49,7 +49,20 @@ pub fn ctl_socket_path() -> String {
             return p;
         }
     }
+    if let Some(d) = shared_dir() {
+        return format!("{}/ctl.sock", d);
+    }
     format!("{}/kyanite-desktop-{}.sock", tmp_dir(), uid())
+}
+
+/// Directory shared between the native desktop and the programs inside the rootfs (KyaniteAndroid binds it here).
+pub fn shared_dir() -> Option<String> {
+    let d = "/run/kyanite";
+    if std::path::Path::new(d).is_dir() {
+        Some(d.to_string())
+    } else {
+        None
+    }
 }
 
 pub fn log_path(name: &str) -> String {
