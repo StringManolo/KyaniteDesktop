@@ -138,7 +138,7 @@ pub fn client(line: &str) -> i32 {
             }
         }
         Err(_) => {
-            eprintln!("kyanite-desktop is not running");
+            kerr!("kyanite-desktop is not running");
             1
         }
     }

@@ -65,7 +65,7 @@ pub fn serve(path: &str) -> Result<(), String> {
     let _ = std::fs::remove_file(path);
     let listener = UnixListener::bind(path)
         .map_err(|e| format!("cannot create agent socket {}: {}", path, e))?;
-    eprintln!("[Agent] listening on {}", path);
+    klog!("[Agent] listening on {}", path);
     for stream in listener.incoming() {
         let s = match stream {
             Ok(s) => s,

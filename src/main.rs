@@ -34,17 +34,17 @@ fn main() {
     let cli = match config::parse() {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("kyanite-desktop: {}", e);
+            kerr!("kyanite-desktop: {}", e);
             std::process::exit(2);
         }
     };
 
     match cli.cmd.as_str() {
         "start" | "session" => {
-            log::init("desktop");
+            log::init("desktop", &cli.cfg.log_dir);
         }
         "panel" => {
-            log::init("panel");
+            log::init("panel", &cli.cfg.log_dir);
         }
         _ => {}
     }
@@ -59,7 +59,7 @@ fn main() {
         "set-wallpaper" => match cli.args.first() {
             Some(f) => report(wallpaper::set_once(&cli.cfg, f)),
             None => {
-                eprintln!("usage: kyanite-desktop set-wallpaper FILE");
+                kerr!("usage: kyanite-desktop set-wallpaper FILE");
                 2
             }
         },
@@ -79,7 +79,7 @@ fn main() {
             match agent::serve(&path) {
                 Ok(()) => 0,
                 Err(e) => {
-                    eprintln!("kyanite-desktop: {}", e);
+                    kerr!("kyanite-desktop: {}", e);
                     1
                 }
             }
@@ -100,7 +100,7 @@ fn main() {
             0
         }
         other => {
-            eprintln!("kyanite-desktop: unknown command '{}' (see --help)", other);
+            kerr!("kyanite-desktop: unknown command '{}' (see --help)", other);
             2
         }
     };
@@ -111,7 +111,7 @@ fn report(r: Result<(), Box<dyn std::error::Error>>) -> i32 {
     match r {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("kyanite-desktop: {}", e);
+            kerr!("kyanite-desktop: {}", e);
             1
         }
     }

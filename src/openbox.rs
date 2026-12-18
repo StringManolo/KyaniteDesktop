@@ -306,12 +306,12 @@ fn menu_xml(terminal: &str, me: &str) -> String {
 fn write_generated(path: &str, content: &str) {
     if let Ok(old) = std::fs::read_to_string(path) {
         if !old.contains(MARKER) {
-            eprintln!("[Desktop] keeping your own {}", path);
+            klog!("[Desktop] keeping your own {}", path);
             return;
         }
     }
     if let Err(e) = std::fs::write(path, content) {
-        eprintln!("[Desktop] cannot write {}: {}", path, e);
+        klog!("[Desktop] cannot write {}: {}", path, e);
     }
 }
 
@@ -328,7 +328,7 @@ pub fn write_config(cfg: &Config) {
         .unwrap_or_else(|| "kyanite-desktop".to_string());
 
     if let Err(e) = std::fs::write(format!("{}/themerc", theme_dir), THEMERC) {
-        eprintln!("[Desktop] cannot write theme: {}", e);
+        klog!("[Desktop] cannot write theme: {}", e);
     }
 
     // rc.xml: user override > generated.
