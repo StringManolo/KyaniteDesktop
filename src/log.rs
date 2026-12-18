@@ -62,6 +62,20 @@ fn stamp() -> String {
     )
 }
 
+/// Marker files: `touch ~/logs/<name>` switches a diagnostic option on without
+/// touching the configuration. Looked up in every log directory.
+pub fn flag(name: &str) -> bool {
+    let mut dirs = vec![
+        crate::util::log_dir(),
+        format!("{}/logs", crate::util::home()),
+    ];
+    if let Some(d) = crate::util::shared_dir() {
+        dirs.push(format!("{}/logs", d));
+    }
+    dirs.iter()
+        .any(|d| std::path::Path::new(&format!("{}/{}", d, name)).exists())
+}
+
 pub fn err(msg: &str) {
     let _ = writeln!(std::io::stderr(), "{}", msg);
 }

@@ -862,8 +862,12 @@ impl Panel {
         let attr = a
             .map(|a| {
                 format!(
-                    "map={:?} or={} mine={:?} all={:?}",
-                    a.map_state, a.override_redirect, a.your_event_mask, a.all_event_masks
+                    "map={:?} or={} mine={:?} all={:?} dnp={:?}",
+                    a.map_state,
+                    a.override_redirect,
+                    a.your_event_mask,
+                    a.all_event_masks,
+                    a.do_not_propagate_mask
                 )
             })
             .unwrap_or_else(|| "?".into());
@@ -908,9 +912,16 @@ impl Panel {
             .ok()
             .and_then(|c| c.reply().ok())
         {
-            for (i, &w) in tree.children.iter().enumerate().take(60) {
-                klog!("[Panel] #{} {}", i, self.describe(w));
+            let mut hidden = 0;
+            for (i, &w) in tree.children.iter().enumerate().take(80) {
+                let d = self.describe(w);
+                if d.contains("map=UNMAPPED") && !d.contains("OUR BAR") {
+                    hidden += 1;
+                    continue;
+                }
+                klog!("[Panel] z#{} {}", i, d);
             }
+            klog!("[Panel] ({} unmapped windows not shown; z#0 is the bottom)", hidden);
         }
         for b in [self.top.as_ref(), self.bottom.as_ref()].into_iter().flatten() {
             let parent = self
@@ -920,24 +931,62 @@ impl Panel {
                 .and_then(|c| c.reply().ok())
                 .map(|t| t.parent);
             klog!("[Panel] bar {:#x}: parent={:?} (root={:#x})", b.win, parent, self.root);
+            klog!("[Panel]   client {}", self.describe(b.win));
             if let Some(p) = parent {
                 if p != self.root {
                     klog!("[Panel]   frame {}", self.describe(p));
                     if let Some(t) = self.conn.query_tree(p).ok().and_then(|c| c.reply().ok()) {
-                        for &c in t.children.iter().take(20) {
-                            klog!("[Panel]     inside the frame: {}", self.describe(c));
+                        let mut hidden = 0;
+                        for (i, &c) in t.children.iter().enumerate().take(80) {
+                            let d = self.describe(c);
+                            if d.contains("map=UNMAPPED") {
+                                hidden += 1;
+                                continue;
+                            }
+                            klog!("[Panel]     inside the frame, z#{}: {}", i, d);
                         }
+                        klog!("[Panel]     ({} unmapped children not shown; z#0 is the bottom)", hidden);
                     }
                 }
             }
         }
     }
 
+    /// Short description of a top-level window (for the pointer probe).
+    fn short(&self, w: u32) -> String {
+        let geo = self
+            .conn
+            .get_geometry(w)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map(|g| format!("{}x{}{:+}{:+}", g.width, g.height, g.x, g.y))
+            .unwrap_or_else(|| "?".into());
+        let is_bar_frame = [self.top.as_ref(), self.bottom.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|b| {
+                self.conn
+                    .query_tree(b.win)
+                    .ok()
+                    .and_then(|c| c.reply().ok())
+                    .map(|t| t.parent == w)
+                    .unwrap_or(false)
+            });
+        let what = if is_bar_frame {
+            " (frame of one of our bars)"
+        } else if self.is_bar(w) {
+            " (our bar, unmanaged)"
+        } else {
+            ""
+        };
+        format!("{:#x} {}{}", w, geo, what)
+    }
+
     /// Where is the pointer and which top-level window is under it? Logged
     /// only when it changes, so touching the bars leaves a trace even if no
     /// X event ever reaches the panel.
     fn probe_pointer(&mut self) {
-        if !self.debug || self.ptr_logged >= 400 {
+        if !self.debug || self.ptr_logged >= 1500 {
             return;
         }
         let p = match self
@@ -956,7 +1005,7 @@ impl Panel {
         self.last_ptr = Some(cur);
         self.ptr_logged += 1;
         let over = if p.child != 0 {
-            self.describe(p.child)
+            self.short(p.child)
         } else {
             "root window".to_string()
         };
@@ -1150,7 +1199,8 @@ pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
     let or = cfg.panel_override
         || std::env::var("KYANITE_PANEL_OVERRIDE")
             .map(|v| v == "1")
-            .unwrap_or(false);
+            .unwrap_or(false)
+        || crate::log::flag("panel_override");
     let scale = cfg.scale;
     let bar_h = (26.0 * scale).round().max(16.0) as u16;
     let px = (13.0 * scale).round().max(8.0);
@@ -1240,8 +1290,8 @@ pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
         let conn3 = Arc::clone(&conn);
         let tick_atom = atoms.KYANITE_PANEL_TICK;
         std::thread::spawn(move || {
-            for _ in 0..360 {
-                std::thread::sleep(Duration::from_millis(500));
+            for _ in 0..1800 {
+                std::thread::sleep(Duration::from_millis(100));
                 let ev = ClientMessageEvent::new(32, tick_win, tick_atom, [1u32, 0, 0, 0, 0]);
                 if conn3
                     .send_event(false, tick_win, EventMask::NO_EVENT, ev)
@@ -1311,6 +1361,44 @@ pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
         for h in &b.hits {
             klog!("[Panel] bar {:#x} hit x={}..{} {:?}", b.win, h.x, h.x + h.w, h.kind);
         }
+    }
+    let pad_on = crate::log::flag("pad");
+    klog!(
+        "[Panel] marker files: panel_override={} pad={}",
+        or,
+        pad_on
+    );
+    if pad_on {
+        // Test pad: a white box in the middle of the screen, NOT managed by the
+        // window manager. If it gets pointer events and the bars do not, the
+        // problem is how the window manager treats the bars.
+        let pad = conn.generate_id()?;
+        let aux = CreateWindowAux::new()
+            .background_pixel(screen.white_pixel)
+            .override_redirect(1u32)
+            .event_mask(
+                EventMask::BUTTON_PRESS
+                    | EventMask::BUTTON_RELEASE
+                    | EventMask::POINTER_MOTION
+                    | EventMask::ENTER_WINDOW
+                    | EventMask::LEAVE_WINDOW,
+            );
+        conn.create_window(
+            0,
+            pad,
+            screen.root,
+            (sw / 2) as i16 - 60,
+            (sh / 2) as i16 - 40,
+            120,
+            80,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &aux,
+        )?;
+        conn.map_window(pad)?;
+        conn.flush()?;
+        klog!("[Panel] test pad {:#x}: white 120x80 box in the middle of the screen", pad);
     }
 
     loop {

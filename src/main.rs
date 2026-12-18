@@ -48,6 +48,25 @@ fn main() {
         }
         _ => {}
     }
+    if matches!(cli.cmd.as_str(), "start" | "session" | "panel") {
+        let cp = config::conf_path();
+        klog!(
+            "[Desktop] config file: {} (exists: {}) panel_override={} log_dir={:?} HOME={:?} XDG_CONFIG_HOME={:?} KYANITE_DESKTOP_CONF={:?}",
+            cp,
+            std::path::Path::new(&cp).exists(),
+            cli.cfg.panel_override,
+            cli.cfg.log_dir,
+            std::env::var("HOME").ok(),
+            std::env::var("XDG_CONFIG_HOME").ok(),
+            std::env::var("KYANITE_DESKTOP_CONF").ok()
+        );
+        klog!(
+            "[Desktop] marker files in the logs folder: panel_override={} pad={} no_client_grab={}",
+            log::flag("panel_override"),
+            log::flag("pad"),
+            log::flag("no_client_grab")
+        );
+    }
 
     if cli.cmd != "agent" {
         agent::set_client(&cli.cfg.agent_socket);

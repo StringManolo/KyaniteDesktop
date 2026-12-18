@@ -340,9 +340,19 @@ pub fn write_config(cfg: &Config) {
             let _ = std::fs::write(&rc_path, s);
         }
     } else {
-        let rc = RC
+        let mut rc = RC
             .replace("@TERMINAL@", &util::xml_escape(&cfg.terminal))
             .replace("@SELF@", &util::xml_escape(&me));
+        // Diagnostics: `touch ~/logs/no_client_grab` removes the Client mouse
+        // context, so Openbox installs no passive pointer grab on client windows.
+        if crate::log::flag("no_client_grab") {
+            if let Some(a) = rc.find("    <context name=\"Client\">") {
+                if let Some(rel) = rc[a..].find("    </context>\n") {
+                    rc.replace_range(a..a + rel + "    </context>\n".len(), "");
+                    klog!("[Desktop] rc.xml: Client mouse context removed (no_client_grab)");
+                }
+            }
+        }
         write_generated(&rc_path, &rc);
     }
 
