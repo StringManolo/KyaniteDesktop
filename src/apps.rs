@@ -202,6 +202,6 @@ pub fn spawn_local(argv: &[String], cwd: Option<&str>) {
                 let _ = c.wait();
             });
         }
-        Err(e) => eprintln!("[Panel] cannot run {}: {}", argv[0], e),
+        Err(e) => klog!("[Panel] cannot run {}: {}", argv[0], e),
     }
 }

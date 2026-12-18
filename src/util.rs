@@ -65,6 +65,26 @@ pub fn shared_dir() -> Option<String> {
     }
 }
 
+/// Directory for the log files (see `log.rs`).
+pub fn log_dir() -> String {
+    if let Ok(d) = std::env::var("KYANITE_LOG_DIR") {
+        if !d.is_empty() {
+            return d.trim_end_matches('/').to_string();
+        }
+    }
+    if let Some(d) = shared_dir() {
+        return format!("{}/logs", d);
+    }
+    if let Ok(s) = std::env::var("KYANITE_DESKTOP_SOCK") {
+        if let Some(parent) = std::path::Path::new(&s).parent() {
+            if !parent.as_os_str().is_empty() {
+                return format!("{}/logs", parent.display());
+            }
+        }
+    }
+    format!("{}/kyanite-logs", tmp_dir())
+}
+
 pub fn log_path(name: &str) -> String {
     format!("{}/kyanite-{}-{}.log", tmp_dir(), name, uid())
 }

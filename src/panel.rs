@@ -157,7 +157,7 @@ fn set_struts(
 // Bars
 // ------------------------------------------------------------
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum HitKind {
     Menu(usize),
     Launcher(usize),
@@ -201,6 +201,7 @@ impl Bar {
         w: u16,
         h: u16,
         top: bool,
+        or: bool,
     ) -> Result<Bar, Box<dyn Error>> {
         let win = conn.generate_id()?;
         let aux = CreateWindowAux::new()
@@ -212,6 +213,8 @@ impl Bar {
                     | EventMask::LEAVE_WINDOW
                     | EventMask::STRUCTURE_NOTIFY,
             );
+        // KYANITE_PANEL_OVERRIDE=1: unmanaged bars (diagnostics only).
+        let aux = if or { aux.override_redirect(1u32) } else { aux };
         conn.create_window(
             0,
             win,
@@ -538,6 +541,8 @@ struct Panel {
     showing: bool,
     debug: bool,
     fixes: u32,
+    ev_total: u64,
+    dump_left: u8,
 }
 
 impl Panel {
@@ -718,6 +723,10 @@ impl Panel {
     }
 
     fn on_event(&mut self, ev: Event) {
+        self.ev_total += 1;
+        if self.debug && self.ev_total <= 150 {
+            klog!("[Panel] event #{}: {:?}", self.ev_total, ev);
+        }
         match ev {
             Event::Expose(e) => {
                 if e.count == 0 {
@@ -737,7 +746,7 @@ impl Panel {
             }
             Event::ButtonPress(e) => {
                 if self.debug {
-                    eprintln!(
+                    klog!(
                         "[Panel] ButtonPress win={:#x} x={} y={} button={}",
                         e.event, e.event_x, e.event_y, e.detail
                     );
@@ -757,7 +766,85 @@ impl Panel {
                     self.fix_bar_pos(e.window);
                 }
             }
+            Event::ClientMessage(e) => {
+                if e.type_ == self.atoms.KYANITE_PANEL_TICK && self.dump_left > 0 {
+                    self.dump_left -= 1;
+                    self.dump_tree("tick");
+                }
+            }
             _ => {}
+        }
+    }
+
+    /// Diagnostics: top-level windows (bottom to top), their geometry, who
+    /// listens to what, and where the pointer is.
+    fn dump_tree(&self, tag: &str) {
+        klog!(
+            "[Panel] --- window tree ({}) events_so_far={} root={}x{} ---",
+            tag,
+            self.ev_total,
+            self.sw,
+            self.sh
+        );
+        if let Some(p) = self
+            .conn
+            .query_pointer(self.root)
+            .ok()
+            .and_then(|c| c.reply().ok())
+        {
+            klog!(
+                "[Panel] pointer at ({}, {}) in top-level window {:#x}",
+                p.root_x,
+                p.root_y,
+                p.child
+            );
+        }
+        let tree = match self
+            .conn
+            .query_tree(self.root)
+            .ok()
+            .and_then(|c| c.reply().ok())
+        {
+            Some(t) => t,
+            None => return,
+        };
+        let ours: Vec<u32> = [self.top.as_ref(), self.bottom.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(|b| b.win)
+            .collect();
+        for (i, &w) in tree.children.iter().enumerate().take(60) {
+            let g = self.conn.get_geometry(w).ok().and_then(|c| c.reply().ok());
+            let a = self
+                .conn
+                .get_window_attributes(w)
+                .ok()
+                .and_then(|c| c.reply().ok());
+            let name = prop_string(&self.conn, w, AtomEnum::WM_NAME.into(), 0).unwrap_or_default();
+            let geo = g
+                .map(|g| format!("{}x{}{:+}{:+} bw={}", g.width, g.height, g.x, g.y, g.border_width))
+                .unwrap_or_else(|| "?".into());
+            let attr = a
+                .map(|a| {
+                    format!(
+                        "map={:?} or={} class={:?} mine={:?} all={:?}",
+                        a.map_state,
+                        a.override_redirect,
+                        a.class,
+                        a.your_event_mask,
+                        a.all_event_masks
+                    )
+                })
+                .unwrap_or_else(|| "?".into());
+            klog!(
+                "[Panel] #{} {:#x}{} {} {} name={:?}",
+                i,
+                w,
+                if ours.contains(&w) { " (OUR BAR)" } else { "" },
+                geo,
+                attr,
+                name
+            );
         }
     }
 
@@ -785,7 +872,7 @@ impl Panel {
         if let Some(r) = rc {
             if r.dst_x as i32 != 0 || r.dst_y as i32 != want_y {
                 if self.debug {
-                    eprintln!(
+                    klog!(
                         "[Panel] bar {:#x} at ({}, {}), moving to (0, {})",
                         win, r.dst_x, r.dst_y, want_y
                     );
@@ -928,6 +1015,7 @@ pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
     let geo = conn.get_geometry(screen.root)?.reply()?;
     let (sw, sh) = (geo.width, geo.height);
 
+    let or = std::env::var("KYANITE_PANEL_OVERRIDE").map(|v| v == "1").unwrap_or(false);
     let scale = cfg.scale;
     let bar_h = (26.0 * scale).round().max(16.0) as u16;
     let px = (13.0 * scale).round().max(8.0);
@@ -944,6 +1032,7 @@ pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
             sw,
             bar_h,
             true,
+            or,
         )?)
     } else {
         None
@@ -958,6 +1047,7 @@ pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
             sw,
             bar_h,
             false,
+            or,
         )?)
     } else {
         None
@@ -981,19 +1071,30 @@ pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
     {
         let conn2 = Arc::clone(&conn);
         let tick_atom = atoms.KYANITE_PANEL_TICK;
-        std::thread::spawn(move || loop {
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            std::thread::sleep(Duration::from_secs(61 - (now % 60)));
-            let ev = ClientMessageEvent::new(32, tick_win, tick_atom, [0u32; 5]);
-            if conn2
-                .send_event(false, tick_win, EventMask::NO_EVENT, ev)
-                .is_err()
-                || conn2.flush().is_err()
-            {
-                break;
+        std::thread::spawn(move || {
+            // Two extra wake-ups (3 s and 6 s after start) so the diagnostics
+            // dump runs even if no X event ever reaches the panel.
+            let mut extra: Vec<u64> = vec![3, 3];
+            loop {
+                let wait = match extra.pop() {
+                    Some(s) => s,
+                    None => {
+                        let now = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .map(|d| d.as_secs())
+                            .unwrap_or(0);
+                        61 - (now % 60)
+                    }
+                };
+                std::thread::sleep(Duration::from_secs(wait));
+                let ev = ClientMessageEvent::new(32, tick_win, tick_atom, [0u32; 5]);
+                if conn2
+                    .send_event(false, tick_win, EventMask::NO_EVENT, ev)
+                    .is_err()
+                    || conn2.flush().is_err()
+                {
+                    break;
+                }
             }
         });
     }
@@ -1023,8 +1124,10 @@ pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
         catcher: 0,
         esc: find_keycode(&conn, &setup, 0xff1b),
         showing: false,
-        debug: std::env::var_os("KYANITE_DEBUG").is_some(),
+        debug: std::env::var_os("KYANITE_QUIET").is_none(),
         fixes: 0,
+        ev_total: 0,
+        dump_left: 2,
         dirty_top: true,
         dirty_bottom: true,
         dirty_geom: false,
@@ -1033,6 +1136,21 @@ pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
     panel.refresh_tasks();
     panel.refresh_active();
     panel.update();
+    klog!(
+        "[Panel] started: screen {}x{} bar_h={} scale={} override={} top={:?} bottom={:?}",
+        sw,
+        sh,
+        bar_h,
+        scale,
+        or,
+        panel.top.as_ref().map(|b| b.win),
+        panel.bottom.as_ref().map(|b| b.win)
+    );
+    for b in [panel.top.as_ref(), panel.bottom.as_ref()].into_iter().flatten() {
+        for h in &b.hits {
+            klog!("[Panel] bar {:#x} hit x={}..{} {:?}", b.win, h.x, h.x + h.w, h.kind);
+        }
+    }
 
     loop {
         let ev = match conn.wait_for_event() {

@@ -236,9 +236,9 @@ impl Wall {
             match gfx::render_file(&path, self.w as usize, self.h as usize, self.mode) {
                 Ok(img) => {
                     if let Err(e) = self.set_root(&img) {
-                        eprintln!("[Wallpaper] cannot set background: {}", e);
+                        klog!("[Wallpaper] cannot set background: {}", e);
                     } else {
-                        eprintln!("[Wallpaper] {} ({}x{}, {})", name, self.w, self.h, self.mode.as_str());
+                        klog!("[Wallpaper] {} ({}x{}, {})", name, self.w, self.h, self.mode.as_str());
                         self.cur_name = name;
                         self.last_change = Instant::now();
                         self.save_state();
@@ -247,7 +247,7 @@ impl Wall {
                     return;
                 }
                 Err(e) => {
-                    eprintln!("[Wallpaper] {}: {}", path.display(), e);
+                    klog!("[Wallpaper] {}: {}", path.display(), e);
                     self.idx += 1;
                 }
             }
@@ -442,7 +442,7 @@ pub fn spawn(
         .name("wallpaper".to_string())
         .spawn(move || {
             if let Err(e) = run(cfg, rx, tx2, status, notify) {
-                eprintln!("[Wallpaper] stopped: {}", e);
+                klog!("[Wallpaper] stopped: {}", e);
             }
         })
         .ok();

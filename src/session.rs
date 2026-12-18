@@ -40,7 +40,7 @@ extern "C" fn on_signal(_sig: libc::c_int) {
 fn install_signals(tx: Sender<SessionMsg>) {
     let mut fds = [0 as libc::c_int; 2];
     if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-        eprintln!("[Desktop] warning: cannot create signal pipe");
+        klog!("[Desktop] warning: cannot create signal pipe");
         return;
     }
     SIG_FD.store(fds[1], Ordering::Relaxed);
@@ -88,7 +88,7 @@ fn wait_for_x(secs: u64) -> Result<(RustConnection, usize), String> {
                     ));
                 }
                 if !warned {
-                    eprintln!("[Desktop] waiting for the X server...");
+                    klog!("[Desktop] waiting for the X server...");
                     warned = true;
                 }
                 thread::sleep(Duration::from_millis(500));
@@ -222,7 +222,7 @@ fn supervise_openbox(cmdline: String, pid: Arc<AtomicI32>, stop: Arc<AtomicBool>
             }
             starts.retain(|t| t.elapsed() < Duration::from_secs(60));
             if starts.len() >= 5 {
-                eprintln!("[Desktop] {} keeps crashing; giving up.", argv[0]);
+                klog!("[Desktop] {} keeps crashing; giving up.", argv[0]);
                 break;
             }
             starts.push(Instant::now());
@@ -239,14 +239,14 @@ fn supervise_openbox(cmdline: String, pid: Arc<AtomicI32>, stop: Arc<AtomicBool>
                     pid.store(0, Ordering::SeqCst);
                 }
                 Err(e) => {
-                    eprintln!("[Desktop] cannot start {}: {}", argv[0], e);
+                    klog!("[Desktop] cannot start {}: {}", argv[0], e);
                     break;
                 }
             }
             if stop.load(Ordering::SeqCst) {
                 break;
             }
-            eprintln!("[Desktop] {} exited; restarting...", argv[0]);
+            klog!("[Desktop] {} exited; restarting...", argv[0]);
             thread::sleep(Duration::from_secs(1));
         }
     });
@@ -275,7 +275,7 @@ fn start_terminal(cfg: &Config) -> Option<i32> {
             Some(pid)
         }
         Err(e) => {
-            eprintln!("[Desktop] cannot start {}: {}", argv[0], e);
+            klog!("[Desktop] cannot start {}: {}", argv[0], e);
             None
         }
     }
@@ -301,7 +301,7 @@ pub fn run(cfg: Config) -> Result<(), Box<dyn Error>> {
     let sock = util::ctl_socket_path();
     let listener = ctl::bind(&sock)?; // single instance
 
-    eprintln!("[Desktop] Kyanite Desktop {}", env!("CARGO_PKG_VERSION"));
+    klog!("[Desktop] Kyanite Desktop {}", env!("CARGO_PKG_VERSION"));
 
     // First run on Kyanite: install Openbox (+curl) with kpkg if missing.
     if cfg.start_wm {
@@ -338,14 +338,14 @@ pub fn run(cfg: Config) -> Result<(), Box<dyn Error>> {
                 argv.push("--replace".to_string());
             }
             if !crate::agent::request(&argv, None) {
-                eprintln!("[Desktop] cannot reach the launch agent to start the window manager");
+                klog!("[Desktop] cannot reach the launch agent to start the window manager");
             }
         }
     }
     if wait_for_wm(&conn, root, 10) {
-        eprintln!("[Desktop] window manager ready");
+        klog!("[Desktop] window manager ready");
     } else {
-        eprintln!("[Desktop] warning: no window manager announced itself");
+        klog!("[Desktop] warning: no window manager announced itself");
     }
 
     // Wallpapers + control socket.
@@ -372,12 +372,12 @@ pub fn run(cfg: Config) -> Result<(), Box<dyn Error>> {
             .name("panel".to_string())
             .spawn(move || {
                 if let Err(e) = panel::run(&c) {
-                    eprintln!("[Panel] stopped: {}", e);
+                    klog!("[Panel] stopped: {}", e);
                 }
             })
             .ok();
     }
-    eprintln!("[Desktop] started. Ctrl+C or 'kyanite-desktop stop' to quit.");
+    klog!("[Desktop] started. Ctrl+C or 'kyanite-desktop stop' to quit.");
 
     // Main loop.
     loop {
@@ -387,14 +387,14 @@ pub fn run(cfg: Config) -> Result<(), Box<dyn Error>> {
                 set_resources(&conn, root);
                 reconfigure_openbox(&cfg);
                 let _ = wall_tx.send(WallMsg::Rescan);
-                eprintln!("[Desktop] reloaded");
+                klog!("[Desktop] reloaded");
             }
             Ok(SessionMsg::Shutdown) | Ok(SessionMsg::XLost) | Err(_) => break,
         }
     }
 
     // Shutdown.
-    eprintln!("[Desktop] shutting down...");
+    klog!("[Desktop] shutting down...");
     stop.store(true, Ordering::SeqCst);
     let pids = [ob_pid.load(Ordering::SeqCst), term_pid];
     for p in pids {
@@ -414,6 +414,6 @@ pub fn run(cfg: Config) -> Result<(), Box<dyn Error>> {
         }
     }
     let _ = std::fs::remove_file(&sock);
-    eprintln!("[Desktop] stopped.");
+    klog!("[Desktop] stopped.");
     std::process::exit(0);
 }

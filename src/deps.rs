@@ -52,11 +52,11 @@ pub fn ensure(cfg: &Config) -> bool {
         return true;
     }
     if !cfg.auto_install || !is_kyanite() {
-        eprintln!("[Desktop] '{}' not found; please install it.", ob);
+        klog!("[Desktop] '{}' not found; please install it.", ob);
         return false;
     }
     if !have("kpkg") {
-        eprintln!("[Desktop] '{}' not found and kpkg is not available.", ob);
+        klog!("[Desktop] '{}' not found and kpkg is not available.", ob);
         return false;
     }
 
@@ -65,15 +65,15 @@ pub fn ensure(cfg: &Config) -> bool {
     args.extend(pkgs.iter().copied());
     args.push("--force");
 
-    eprintln!("[Desktop] '{}' not found: kpkg {}", ob, args.join(" "));
+    klog!("[Desktop] '{}' not found: kpkg {}", ob, args.join(" "));
     if !kpkg(&args) {
-        eprintln!("[Desktop] kpkg add failed: running kpkg update and retrying...");
+        klog!("[Desktop] kpkg add failed: running kpkg update and retrying...");
         let _ = kpkg(&["update"]);
         let _ = kpkg(&args);
     }
     let ok = have(&ob);
     if !ok {
-        eprintln!("[Desktop] could not install '{}'.", ob);
+        klog!("[Desktop] could not install '{}'.", ob);
     }
     ok
 }

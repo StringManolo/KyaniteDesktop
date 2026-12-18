@@ -8,6 +8,9 @@
 //! for musl, for glibc and for Android (bionic), on x86/x86_64/arm32/arm64.
 //! No shell, no ImageMagick, no xdpyinfo/xprop/xrdb/xsetroot required.
 
+#[macro_use]
+mod log;
+
 mod agent;
 mod apps;
 mod config;
@@ -35,6 +38,16 @@ fn main() {
             std::process::exit(2);
         }
     };
+
+    match cli.cmd.as_str() {
+        "start" | "session" => {
+            log::init("desktop");
+        }
+        "panel" => {
+            log::init("panel");
+        }
+        _ => {}
+    }
 
     if cli.cmd != "agent" {
         agent::set_client(&cli.cfg.agent_socket);
