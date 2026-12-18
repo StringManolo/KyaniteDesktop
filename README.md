@@ -1,5 +1,7 @@
 # KyaniteDesktop
 
+![screenshot](./kya_screenshot.jpg)
+
 The Kyanite desktop in **one static binary** written in Rust: Openbox session
 manager, wallpaper manager and panel. No shell, no ImageMagick, no
 `xdpyinfo`/`xprop`/`xrdb`/`xsetroot`: the only external programs are Openbox
