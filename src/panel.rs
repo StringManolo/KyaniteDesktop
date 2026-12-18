@@ -211,6 +211,8 @@ impl Bar {
                     | EventMask::BUTTON_PRESS
                     | EventMask::POINTER_MOTION
                     | EventMask::LEAVE_WINDOW
+                    | EventMask::ENTER_WINDOW
+                    | EventMask::BUTTON_RELEASE
                     | EventMask::STRUCTURE_NOTIFY,
             );
         // KYANITE_PANEL_OVERRIDE=1: unmanaged bars (diagnostics only).
@@ -361,6 +363,38 @@ impl Bar {
             .iter()
             .find(|h| x >= h.x && x < h.x + h.w)
             .map(|h| h.kind)
+    }
+}
+
+/// Short text for an event (the Debug output of x11rb events hides the fields).
+fn brief(ev: &Event) -> String {
+    match ev {
+        Event::ButtonPress(e) | Event::ButtonRelease(e) => format!(
+            "Button event={:#x} child={:#x} at ({}, {}) detail={}",
+            e.event, e.child, e.event_x, e.event_y, e.detail
+        ),
+        Event::MotionNotify(e) => format!(
+            "Motion event={:#x} child={:#x} at ({}, {})",
+            e.event, e.child, e.event_x, e.event_y
+        ),
+        Event::EnterNotify(e) | Event::LeaveNotify(e) => format!(
+            "Enter/Leave event={:#x} child={:#x} at ({}, {}) mode={:?}",
+            e.event, e.child, e.event_x, e.event_y, e.mode
+        ),
+        Event::ReparentNotify(e) => format!(
+            "ReparentNotify window={:#x} new parent={:#x} at ({}, {})",
+            e.window, e.parent, e.x, e.y
+        ),
+        Event::MapNotify(e) => format!("MapNotify window={:#x}", e.window),
+        Event::ConfigureNotify(e) => format!(
+            "ConfigureNotify window={:#x} {}x{}{:+}{:+}",
+            e.window, e.width, e.height, e.x, e.y
+        ),
+        Event::Expose(e) => format!(
+            "Expose window={:#x} {}x{}{:+}{:+} count={}",
+            e.window, e.width, e.height, e.x, e.y, e.count
+        ),
+        other => format!("{:?}", other),
     }
 }
 
@@ -542,7 +576,13 @@ struct Panel {
     debug: bool,
     fixes: u32,
     ev_total: u64,
-    dump_left: u8,
+    prop_total: u64,
+    ev_logged: u32,
+    motion_logged: u32,
+    ptr_logged: u32,
+    last_ptr: Option<(i16, i16, u32, KeyButMask)>,
+    started: std::time::Instant,
+    dump_at: Vec<u64>,
 }
 
 impl Panel {
@@ -724,8 +764,23 @@ impl Panel {
 
     fn on_event(&mut self, ev: Event) {
         self.ev_total += 1;
-        if self.debug && self.ev_total <= 150 {
-            klog!("[Panel] event #{}: {:?}", self.ev_total, ev);
+        if self.debug {
+            match &ev {
+                Event::PropertyNotify(_) => self.prop_total += 1,
+                Event::ClientMessage(_) | Event::ButtonPress(_) => {}
+                Event::MotionNotify(_) => {
+                    if self.motion_logged < 40 {
+                        self.motion_logged += 1;
+                        klog!("[Panel] event #{}: {}", self.ev_total, brief(&ev));
+                    }
+                }
+                _ => {
+                    if self.ev_logged < 400 {
+                        self.ev_logged += 1;
+                        klog!("[Panel] event #{}: {}", self.ev_total, brief(&ev));
+                    }
+                }
+            }
         }
         match ev {
             Event::Expose(e) => {
@@ -767,22 +822,70 @@ impl Panel {
                 }
             }
             Event::ClientMessage(e) => {
-                if e.type_ == self.atoms.KYANITE_PANEL_TICK && self.dump_left > 0 {
-                    self.dump_left -= 1;
-                    self.dump_tree("tick");
+                if e.type_ == self.atoms.KYANITE_PANEL_TICK {
+                    self.on_tick();
+                }
+            }
+            Event::ReparentNotify(e) => {
+                if self.is_bar(e.window) {
+                    self.dump_tree("bar reparented by the window manager");
+                }
+            }
+            Event::MapNotify(e) => {
+                if self.is_bar(e.window) {
+                    self.dump_tree("bar mapped");
                 }
             }
             _ => {}
         }
     }
 
-    /// Diagnostics: top-level windows (bottom to top), their geometry, who
-    /// listens to what, and where the pointer is.
+    fn is_bar(&self, w: u32) -> bool {
+        [self.top.as_ref(), self.bottom.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|b| b.win == w)
+    }
+
+    /// One line about a window: geometry, map state, event masks, name.
+    fn describe(&self, w: u32) -> String {
+        let g = self.conn.get_geometry(w).ok().and_then(|c| c.reply().ok());
+        let a = self
+            .conn
+            .get_window_attributes(w)
+            .ok()
+            .and_then(|c| c.reply().ok());
+        let name = prop_string(&self.conn, w, AtomEnum::WM_NAME.into(), 0).unwrap_or_default();
+        let geo = g
+            .map(|g| format!("{}x{}{:+}{:+} bw={}", g.width, g.height, g.x, g.y, g.border_width))
+            .unwrap_or_else(|| "?".into());
+        let attr = a
+            .map(|a| {
+                format!(
+                    "map={:?} or={} mine={:?} all={:?}",
+                    a.map_state, a.override_redirect, a.your_event_mask, a.all_event_masks
+                )
+            })
+            .unwrap_or_else(|| "?".into());
+        format!(
+            "{:#x}{} {} {} name={:?}",
+            w,
+            if self.is_bar(w) { " (OUR BAR)" } else { "" },
+            geo,
+            attr,
+            name
+        )
+    }
+
+    /// Diagnostics: top-level windows (bottom to top) and, for each bar, the
+    /// frame the window manager put it in and everything inside that frame.
     fn dump_tree(&self, tag: &str) {
         klog!(
-            "[Panel] --- window tree ({}) events_so_far={} root={}x{} ---",
+            "[Panel] --- window tree ({}) after {} s: events={} (property={}) root={}x{} ---",
             tag,
+            self.started.elapsed().as_secs(),
             self.ev_total,
+            self.prop_total,
             self.sw,
             self.sh
         );
@@ -799,52 +902,81 @@ impl Panel {
                 p.child
             );
         }
-        let tree = match self
+        if let Some(tree) = self
             .conn
             .query_tree(self.root)
             .ok()
             .and_then(|c| c.reply().ok())
         {
-            Some(t) => t,
+            for (i, &w) in tree.children.iter().enumerate().take(60) {
+                klog!("[Panel] #{} {}", i, self.describe(w));
+            }
+        }
+        for b in [self.top.as_ref(), self.bottom.as_ref()].into_iter().flatten() {
+            let parent = self
+                .conn
+                .query_tree(b.win)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .map(|t| t.parent);
+            klog!("[Panel] bar {:#x}: parent={:?} (root={:#x})", b.win, parent, self.root);
+            if let Some(p) = parent {
+                if p != self.root {
+                    klog!("[Panel]   frame {}", self.describe(p));
+                    if let Some(t) = self.conn.query_tree(p).ok().and_then(|c| c.reply().ok()) {
+                        for &c in t.children.iter().take(20) {
+                            klog!("[Panel]     inside the frame: {}", self.describe(c));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Where is the pointer and which top-level window is under it? Logged
+    /// only when it changes, so touching the bars leaves a trace even if no
+    /// X event ever reaches the panel.
+    fn probe_pointer(&mut self) {
+        if !self.debug || self.ptr_logged >= 400 {
+            return;
+        }
+        let p = match self
+            .conn
+            .query_pointer(self.root)
+            .ok()
+            .and_then(|c| c.reply().ok())
+        {
+            Some(p) => p,
             None => return,
         };
-        let ours: Vec<u32> = [self.top.as_ref(), self.bottom.as_ref()]
-            .into_iter()
-            .flatten()
-            .map(|b| b.win)
-            .collect();
-        for (i, &w) in tree.children.iter().enumerate().take(60) {
-            let g = self.conn.get_geometry(w).ok().and_then(|c| c.reply().ok());
-            let a = self
-                .conn
-                .get_window_attributes(w)
-                .ok()
-                .and_then(|c| c.reply().ok());
-            let name = prop_string(&self.conn, w, AtomEnum::WM_NAME.into(), 0).unwrap_or_default();
-            let geo = g
-                .map(|g| format!("{}x{}{:+}{:+} bw={}", g.width, g.height, g.x, g.y, g.border_width))
-                .unwrap_or_else(|| "?".into());
-            let attr = a
-                .map(|a| {
-                    format!(
-                        "map={:?} or={} class={:?} mine={:?} all={:?}",
-                        a.map_state,
-                        a.override_redirect,
-                        a.class,
-                        a.your_event_mask,
-                        a.all_event_masks
-                    )
-                })
-                .unwrap_or_else(|| "?".into());
-            klog!(
-                "[Panel] #{} {:#x}{} {} {} name={:?}",
-                i,
-                w,
-                if ours.contains(&w) { " (OUR BAR)" } else { "" },
-                geo,
-                attr,
-                name
-            );
+        let cur = (p.root_x, p.root_y, p.child, p.mask);
+        if self.last_ptr == Some(cur) {
+            return;
+        }
+        self.last_ptr = Some(cur);
+        self.ptr_logged += 1;
+        let over = if p.child != 0 {
+            self.describe(p.child)
+        } else {
+            "root window".to_string()
+        };
+        klog!(
+            "[Panel] pointer ({}, {}) buttons={:?} top-level under it: {}",
+            p.root_x,
+            p.root_y,
+            p.mask,
+            over
+        );
+    }
+
+    fn on_tick(&mut self) {
+        self.probe_pointer();
+        let el = self.started.elapsed().as_secs();
+        if let Some(&t) = self.dump_at.first() {
+            if el >= t {
+                self.dump_at.remove(0);
+                self.dump_tree("timed");
+            }
         }
     }
 
@@ -1015,7 +1147,10 @@ pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
     let geo = conn.get_geometry(screen.root)?.reply()?;
     let (sw, sh) = (geo.width, geo.height);
 
-    let or = std::env::var("KYANITE_PANEL_OVERRIDE").map(|v| v == "1").unwrap_or(false);
+    let or = cfg.panel_override
+        || std::env::var("KYANITE_PANEL_OVERRIDE")
+            .map(|v| v == "1")
+            .unwrap_or(false);
     let scale = cfg.scale;
     let bar_h = (26.0 * scale).round().max(16.0) as u16;
     let px = (13.0 * scale).round().max(8.0);
@@ -1099,6 +1234,26 @@ pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
         });
     }
 
+    // Pointer probe: 2 wake-ups per second during the first 3 minutes (the
+    // handler logs where the pointer is when it moves or a button changes).
+    {
+        let conn3 = Arc::clone(&conn);
+        let tick_atom = atoms.KYANITE_PANEL_TICK;
+        std::thread::spawn(move || {
+            for _ in 0..360 {
+                std::thread::sleep(Duration::from_millis(500));
+                let ev = ClientMessageEvent::new(32, tick_win, tick_atom, [1u32, 0, 0, 0, 0]);
+                if conn3
+                    .send_event(false, tick_win, EventMask::NO_EVENT, ev)
+                    .is_err()
+                    || conn3.flush().is_err()
+                {
+                    break;
+                }
+            }
+        });
+    }
+
     let mut panel = Panel {
         conn: Arc::clone(&conn),
         atoms,
@@ -1127,7 +1282,13 @@ pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
         debug: std::env::var_os("KYANITE_QUIET").is_none(),
         fixes: 0,
         ev_total: 0,
-        dump_left: 2,
+        prop_total: 0,
+        ev_logged: 0,
+        motion_logged: 0,
+        ptr_logged: 0,
+        last_ptr: None,
+        started: std::time::Instant::now(),
+        dump_at: vec![3, 6, 12, 20, 30, 60],
         dirty_top: true,
         dirty_bottom: true,
         dirty_geom: false,

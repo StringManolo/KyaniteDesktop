@@ -37,7 +37,7 @@ Config file (key = value): ~/.config/kyanite/desktop.conf
   theme, scale, top, bottom, start_panel, start_terminal, terminal, openbox,
   file_manager, auto_install, kpkg_packages,
   x_wait, start_wm, agent_wm, x11_socket, agent_socket, wallpaper_system_dir, wallpaper_dir, wallpaper_url, wallpaper_remote_count,
-  wallpaper_auto, wallpaper_interval, wallpaper_mode, wallpaper_random,\n  log_dir (default: /run/kyanite/logs, <files>/run/logs and ~/logs; log file: desktop.log)";
+  wallpaper_auto, wallpaper_interval, wallpaper_mode, wallpaper_random,\n  panel_override (diagnostics: bars not managed by the window manager),\n  log_dir (default: /run/kyanite/logs, <files>/run/logs and ~/logs; log file: desktop.log)";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
@@ -85,6 +85,7 @@ pub struct Config {
     pub x11_socket: String,
     pub agent_socket: String,
     pub log_dir: String,
+    pub panel_override: bool,
     // Wallpapers
     pub wallpaper_dir: String,
     pub wallpaper_system_dir: String,
@@ -144,6 +145,7 @@ impl Config {
             x11_socket: String::new(),
             agent_socket: String::new(),
             log_dir: String::new(),
+            panel_override: false,
             wallpaper_dir: format!("{}/Pictures/Wallpapers", util::home()),
             wallpaper_system_dir: "/usr/share/kyanite-desktop/wallpapers".to_string(),
             wallpaper_url:
@@ -189,6 +191,7 @@ impl Config {
             "x11_socket" => self.x11_socket = util::expand_tilde(v),
             "agent_socket" => self.agent_socket = util::expand_tilde(v),
             "log_dir" => self.log_dir = util::expand_tilde(v),
+            "panel_override" => self.panel_override = parse_bool(v).unwrap_or(self.panel_override),
             "wallpaper_system_dir" => self.wallpaper_system_dir = util::expand_tilde(v),
             "wallpaper_dir" => self.wallpaper_dir = util::expand_tilde(v),
             "wallpaper_url" => self.wallpaper_url = v.trim_end_matches('/').to_string(),
