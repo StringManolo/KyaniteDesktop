@@ -11,6 +11,8 @@
 - Xterm apparence + window title
 - Country based wallpaper?
 
+- add option to select the wallpaper from GUI
+
 #### Termux scripts:
 
 termux-x11 :1 -ac &
