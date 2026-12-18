@@ -209,7 +209,8 @@ impl Bar {
                 EventMask::EXPOSURE
                     | EventMask::BUTTON_PRESS
                     | EventMask::POINTER_MOTION
-                    | EventMask::LEAVE_WINDOW,
+                    | EventMask::LEAVE_WINDOW
+                    | EventMask::STRUCTURE_NOTIFY,
             );
         conn.create_window(
             0,
@@ -274,6 +275,36 @@ impl Bar {
             &[ALL_DESKTOPS],
         )?;
         set_struts(conn, atoms, win, top, h, w)?;
+
+        // WM_NORMAL_HINTS: the position/size are explicit (USPosition |
+        // USSize | PPosition | PSize), so the window manager must not
+        // "place" the bar with its own policy (that put both bars near the
+        // centre of the screen on the first load).
+        let mut nh = [0u32; 18];
+        nh[0] = 1 | 2 | 4 | 8;
+        nh[2] = y as i32 as u32;
+        nh[3] = w as u32;
+        nh[4] = h as u32;
+        conn.change_property32(
+            PropMode::REPLACE,
+            win,
+            AtomEnum::WM_NORMAL_HINTS,
+            AtomEnum::WM_SIZE_HINTS,
+            &nh,
+        )?;
+        // WM_HINTS: InputHint (input = false: never ask for keyboard focus)
+        // and StateHint (NormalState).
+        let mut wh = [0u32; 9];
+        wh[0] = 1 | 2;
+        wh[1] = 0;
+        wh[2] = 1;
+        conn.change_property32(
+            PropMode::REPLACE,
+            win,
+            AtomEnum::WM_HINTS,
+            AtomEnum::WM_HINTS,
+            &wh,
+        )?;
 
         let gc = conn.generate_id()?;
         conn.create_gc(gc, win, &CreateGCAux::new())?;
@@ -505,6 +536,8 @@ struct Panel {
     catcher: u32,
     esc: u8,
     showing: bool,
+    debug: bool,
+    fixes: u32,
 }
 
 impl Panel {
@@ -703,6 +736,12 @@ impl Panel {
                 }
             }
             Event::ButtonPress(e) => {
+                if self.debug {
+                    eprintln!(
+                        "[Panel] ButtonPress win={:#x} x={} y={} button={}",
+                        e.event, e.event_x, e.event_y, e.detail
+                    );
+                }
                 self.on_press(e.event, e.event_x as i32, e.event_y as i32, e.detail);
             }
             Event::KeyPress(e) => {
@@ -714,9 +753,54 @@ impl Panel {
             Event::ConfigureNotify(e) => {
                 if e.window == self.root {
                     self.dirty_geom = true;
+                } else {
+                    self.fix_bar_pos(e.window);
                 }
             }
             _ => {}
+        }
+    }
+
+    /// If the window manager moved one of our bars (placement on first map,
+    /// restart of the WM, ...), put it back where it belongs.
+    fn fix_bar_pos(&mut self, win: u32) {
+        let found = [self.top.as_ref(), self.bottom.as_ref()]
+            .into_iter()
+            .flatten()
+            .find(|b| b.win == win)
+            .map(|b| (b.h as i32, b.top));
+        let (bh, top) = match found {
+            Some(f) => f,
+            None => return,
+        };
+        if self.fixes >= 30 {
+            return; // do not fight a window manager forever
+        }
+        let want_y = if top { 0 } else { (self.sh as i32 - bh).max(0) };
+        let rc = self
+            .conn
+            .translate_coordinates(win, self.root, 0, 0)
+            .ok()
+            .and_then(|c| c.reply().ok());
+        if let Some(r) = rc {
+            if r.dst_x as i32 != 0 || r.dst_y as i32 != want_y {
+                if self.debug {
+                    eprintln!(
+                        "[Panel] bar {:#x} at ({}, {}), moving to (0, {})",
+                        win, r.dst_x, r.dst_y, want_y
+                    );
+                }
+                self.fixes += 1;
+                let _ = self.conn.configure_window(
+                    win,
+                    &ConfigureWindowAux::new()
+                        .x(0)
+                        .y(want_y)
+                        .width(self.sw as u32)
+                        .height(bh as u32),
+                );
+                let _ = self.conn.flush();
+            }
         }
     }
 
@@ -735,6 +819,7 @@ impl Panel {
         }
         self.sw = geo.width;
         self.sh = geo.height;
+        self.fixes = 0;
         self.close_menus();
         if let Some(b) = self.top.as_mut() {
             let _ = b.resize(&self.conn, &self.atoms, geo.width, geo.height);
@@ -938,6 +1023,8 @@ pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
         catcher: 0,
         esc: find_keycode(&conn, &setup, 0xff1b),
         showing: false,
+        debug: std::env::var_os("KYANITE_DEBUG").is_some(),
+        fixes: 0,
         dirty_top: true,
         dirty_bottom: true,
         dirty_geom: false,

@@ -351,6 +351,9 @@ impl Panel {
             }
             return;
         }
+        if self.debug {
+            eprintln!("[Panel] bar_press top={} x={} hit={}", is_top, x, hit.is_some());
+        }
         let hit = match hit {
             Some(h) => h,
             None => return,

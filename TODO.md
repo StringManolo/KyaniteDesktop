@@ -13,6 +13,8 @@
 
 - add option to select the wallpaper from GUI
 
+- Replace openbox for pure rust GUI or naybe kotlin
+
 #### Termux scripts:
 
 termux-x11 :1 -ac &
