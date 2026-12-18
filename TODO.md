@@ -13,7 +13,7 @@
 
 - add option to select the wallpaper from GUI
 
-- Replace openbox for pure rust GUI or naybe kotlin
+- Replace openbox for pure rust GUI or maybe kotlin (at minimum ship compressed openbox? to reduce install time)
 
 #### Termux scripts:
 
