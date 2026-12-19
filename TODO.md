@@ -3,7 +3,9 @@
 - apk add xterm openbox --force (ship it inside)
 - add shop for apps like Chrome / firefox, etc (setups icon in desktop)
 
+- Make fullscreen trully full screen on kyaAndroid
 
+- Add translation to 'applications, places, system... Based on selected language in Kaynkte Android. (Should not affect PC images), (Need to think about apps creating their own .desktop in english, like Internet by firefox
 
 
 - Set real wallpaper timming
