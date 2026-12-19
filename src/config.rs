@@ -37,7 +37,7 @@ Config file (key = value): ~/.config/kyanite/desktop.conf
   theme, scale, top, bottom, start_panel, start_terminal, terminal, openbox,
   file_manager, auto_install, kpkg_packages,
   x_wait, start_wm, agent_wm, x11_socket, agent_socket, wallpaper_system_dir, wallpaper_dir, wallpaper_url, wallpaper_remote_count,
-  wallpaper_auto, wallpaper_interval, wallpaper_mode, wallpaper_random,\n  panel_override (diagnostics: bars not managed by the window manager),\n  log_dir (default: /run/kyanite/logs, <files>/run/logs and ~/logs; log file: desktop.log)";
+  wallpaper_auto, wallpaper_interval, wallpaper_mode, wallpaper_random,\n  panel_override (default true: the bars are not managed by the window manager, which swallowed their clicks; false = managed),\n  log_dir (default: /run/kyanite/logs, <files>/run/logs and ~/logs; log file: desktop.log)";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
@@ -145,7 +145,7 @@ impl Config {
             x11_socket: String::new(),
             agent_socket: String::new(),
             log_dir: String::new(),
-            panel_override: false,
+            panel_override: true,
             wallpaper_dir: format!("{}/Pictures/Wallpapers", util::home()),
             wallpaper_system_dir: "/usr/share/kyanite-desktop/wallpapers".to_string(),
             wallpaper_url:
@@ -366,4 +366,28 @@ pub fn parse() -> Result<Cli, String> {
         cmd = "start".to_string();
     }
     Ok(Cli { cfg, cmd, args })
+}
+
+/// Height of the panel bars in pixels (shared by the panel and the Openbox
+/// margins, so both always agree).
+pub fn bar_height(scale: f32) -> u16 {
+    (26.0 * scale).round().max(16.0) as u16
+}
+
+/// Are the bars created as unmanaged (override-redirect) windows?
+/// Managed bars never received a pointer event under Openbox, so unmanaged is
+/// the default; Openbox is told to keep windows off the bars via its margins.
+/// Precedence: marker file `panel_managed` (force managed), env
+/// KYANITE_PANEL_OVERRIDE=0/1, marker file `panel_override`, then the
+/// `panel_override` key of desktop.conf.
+pub fn panel_unmanaged(cfg: &Config) -> bool {
+    if crate::log::flag("panel_managed") {
+        return false;
+    }
+    match std::env::var("KYANITE_PANEL_OVERRIDE").as_deref() {
+        Ok("0") => return false,
+        Ok("1") => return true,
+        _ => {}
+    }
+    crate::log::flag("panel_override") || cfg.panel_override
 }

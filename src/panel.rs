@@ -36,6 +36,7 @@ x11rb::atom_manager! {
         KYANITE_PANEL,
         KYANITE_PANEL_TICK,
         _NET_CLIENT_LIST,
+        _NET_CLIENT_LIST_STACKING,
         _NET_ACTIVE_WINDOW,
         _NET_CURRENT_DESKTOP,
         _NET_NUMBER_OF_DESKTOPS,
@@ -571,6 +572,7 @@ struct Panel {
     bar_h: u16,
     menus: Vec<crate::popup::Popup>,
     catcher: u32,
+    unmanaged: bool,
     esc: u8,
     showing: bool,
     debug: bool,
@@ -713,6 +715,13 @@ impl Panel {
         let a_show = self.atoms._NET_SHOWING_DESKTOP;
 
         if win == self.root {
+            // Unmanaged bars are not part of the window manager's stacking:
+            // put them back on top whenever the stacking or the client list changes.
+            if self.unmanaged
+                && (atom == a_list || atom == self.atoms._NET_CLIENT_LIST_STACKING)
+            {
+                self.raise_ui();
+            }
             if atom == a_list {
                 self.refresh_tasks();
                 self.dirty_bottom = true;
@@ -838,6 +847,22 @@ impl Panel {
             }
             _ => {}
         }
+    }
+
+    /// Keep the unmanaged UI in this order, bottom to top: bars, click catcher,
+    /// menus. Raising a window that is already on top changes nothing.
+    fn raise_ui(&self) {
+        let aux = ConfigureWindowAux::new().stack_mode(StackMode::ABOVE);
+        for b in [self.top.as_ref(), self.bottom.as_ref()].into_iter().flatten() {
+            let _ = self.conn.configure_window(b.win, &aux);
+        }
+        if self.catcher != 0 {
+            let _ = self.conn.configure_window(self.catcher, &aux);
+        }
+        for m in &self.menus {
+            let _ = self.conn.configure_window(m.win, &aux);
+        }
+        let _ = self.conn.flush();
     }
 
     fn is_bar(&self, w: u32) -> bool {
@@ -1020,6 +1045,9 @@ impl Panel {
 
     fn on_tick(&mut self) {
         self.probe_pointer();
+        if self.unmanaged {
+            self.raise_ui(); // safety net; a no-op when already on top
+        }
         let el = self.started.elapsed().as_secs();
         if let Some(&t) = self.dump_at.first() {
             if el >= t {
@@ -1196,13 +1224,9 @@ pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
     let geo = conn.get_geometry(screen.root)?.reply()?;
     let (sw, sh) = (geo.width, geo.height);
 
-    let or = cfg.panel_override
-        || std::env::var("KYANITE_PANEL_OVERRIDE")
-            .map(|v| v == "1")
-            .unwrap_or(false)
-        || crate::log::flag("panel_override");
+    let or = crate::config::panel_unmanaged(cfg);
     let scale = cfg.scale;
-    let bar_h = (26.0 * scale).round().max(16.0) as u16;
+    let bar_h = crate::config::bar_height(scale);
     let px = (13.0 * scale).round().max(8.0);
     let text = Text::new(FONT, px)?;
     let theme = Theme::by_name(&cfg.theme);
@@ -1327,6 +1351,7 @@ pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
         bar_h,
         menus: Vec::new(),
         catcher: 0,
+        unmanaged: or,
         esc: find_keycode(&conn, &setup, 0xff1b),
         showing: false,
         debug: std::env::var_os("KYANITE_QUIET").is_none(),

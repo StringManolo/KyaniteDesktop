@@ -136,8 +136,8 @@ const RC: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
     <popupFixedPosition><x>10</x><y>10</y></popupFixedPosition>
   </resize>
   <margins>
-    <top>0</top>
-    <bottom>0</bottom>
+    <top>@MARGIN@</top>
+    <bottom>@MARGIN@</bottom>
     <left>0</left>
     <right>0</right>
   </margins>
@@ -340,7 +340,15 @@ pub fn write_config(cfg: &Config) {
             let _ = std::fs::write(&rc_path, s);
         }
     } else {
+        // Unmanaged bars are invisible to Openbox, so it must be told to keep
+        // windows (maximise, placement) off them: both bars have the same height.
+        let margin = if crate::config::panel_unmanaged(cfg) {
+            crate::config::bar_height(cfg.scale)
+        } else {
+            0
+        };
         let mut rc = RC
+            .replace("@MARGIN@", &margin.to_string())
             .replace("@TERMINAL@", &util::xml_escape(&cfg.terminal))
             .replace("@SELF@", &util::xml_escape(&me));
         // Diagnostics: `touch ~/logs/no_client_grab` removes the Client mouse
