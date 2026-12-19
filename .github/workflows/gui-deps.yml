@@ -1,0 +1,137 @@
+name: gui-deps
+
+# Builds kyanite-gui-deps-<arch>.tar.xz: exactly the files that `kpkg add curl openbox xterm` would
+# put into a fresh Kyanite rootfs, so KyaniteAndroid can ship them inside the APK and the GUI checkbox
+# no longer has to resolve and download Debian packages on the phone.
+#
+# How: take the Kyanite rootfs release of the target arch, run kpkg (the static x86_64 build, with
+# --root and --arch) against it, and pack the difference (new files + the kpkg records of the new
+# packages). kpkg never runs maintainer scripts, so the result is deterministic.
+#
+# Called from build.yml (release job) and runnable on its own (workflow_dispatch).
+
+on:
+  workflow_call:
+    inputs:
+      packages:
+        type: string
+        default: "curl openbox xterm"
+      kyanite_tag:
+        type: string
+        default: "latest"
+  workflow_dispatch:
+    inputs:
+      packages:
+        description: "kpkg packages"
+        default: "curl openbox xterm"
+      kyanite_tag:
+        description: "Kyanite release tag (or latest)"
+        default: "latest"
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: aarch64, debian: arm64 }
+          - { name: armv7,   debian: armhf }
+          - { name: x86_64,  debian: amd64 }
+    env:
+      KYANITE_REPO: StringManolo/Kyanite
+      PKGS: ${{ inputs.packages || 'curl openbox xterm' }}
+      KTAG: ${{ inputs.kyanite_tag || 'latest' }}
+    steps:
+      - name: Download rootfs (target arch + x86_64 for the kpkg binary)
+        run: |
+          set -euo pipefail
+          if [ "$KTAG" = latest ]; then
+            BASE="https://github.com/$KYANITE_REPO/releases/latest/download"
+          else
+            BASE="https://github.com/$KYANITE_REPO/releases/download/$KTAG"
+          fi
+          mkdir -p dl && cd dl
+          for a in "${{ matrix.name }}" x86_64; do
+            f="kyanite-rootfs-$a.tar.xz"
+            [ -f "$f" ] && continue
+            curl -fL --retry 3 "$BASE/$f" -o "$f"
+            curl -fL --retry 3 "$BASE/$f.sha256" -o "$f.sha256"
+            sha256sum -c "$f.sha256"
+          done
+          echo "rootfs release: $(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$KYANITE_REPO/releases/latest" | sed 's#.*/tag/##')"
+
+      - name: Unpack
+        run: |
+          set -euo pipefail
+          mkdir -p target host
+          sudo tar -xpf "dl/kyanite-rootfs-${{ matrix.name }}.tar.xz" -C target --numeric-owner
+          tar -xf dl/kyanite-rootfs-x86_64.tar.xz -C host --wildcards '*usr/bin/kpkg'
+          KPKG="$(find host -name kpkg -type f | head -1)"
+          chmod +x "$KPKG"
+          echo "KPKG=$PWD/$KPKG" >> "$GITHUB_ENV"
+          "$KPKG" --version
+
+      - name: Snapshot before
+        run: |
+          set -euo pipefail
+          cd target
+          sudo find . -mindepth 1 \( -type f -o -type l -o -type d \) -printf '%P\n' | LC_ALL=C sort > ../before.list
+          sudo find . -type f -exec sha256sum {} + 2>/dev/null | LC_ALL=C sort -k2 > ../before.sha
+
+      - name: kpkg add
+        run: |
+          set -euo pipefail
+          sudo "$KPKG" --root "$PWD/target" --arch "${{ matrix.debian }}" update
+          sudo "$KPKG" --root "$PWD/target" --arch "${{ matrix.debian }}" add $PKGS --force
+          sudo sh -c 'ls target/var/lib/kpkg/pkgs' > installed.txt
+
+      - name: Pack the difference
+        run: |
+          set -euo pipefail
+          cd target
+          sudo find . -mindepth 1 \( -type f -o -type l -o -type d \) -printf '%P\n' | LC_ALL=C sort > ../after.list
+          cd ..
+          comm -13 before.list after.list > new.list
+
+          # not part of the pack: the package index/lock/cache (stale quickly, and the app must not overwrite
+          # the user's own state) and the manual-install list (the app appends to it if it exists)
+          grep -vE '^(var/cache/|var/lib/kpkg/(index\.tsv|index\.meta|manual|lock|staging)($|/))' new.list > pack.list
+
+          # files that existed before and changed (or vanished) while kpkg ran: the pack only carries NEW
+          # paths, so anything listed here would be missing on the phone. Expected: nothing.
+          sudo find target -type f -exec sha256sum {} + 2>/dev/null | sed 's# target/# ./#' | LC_ALL=C sort -k2 > after.sha
+          sed 's#  \./#  #' before.sha > b.sha; sed 's#  \./#  #' after.sha | sed 's#  target/#  #' > a.sha
+          LC_ALL=C sort b.sha -o b.sha; LC_ALL=C sort a.sha -o a.sha
+          comm -23 b.sha a.sha | grep -vE '  (var/lib/kpkg/|var/cache/|etc/ld\.so\.cache)' > changed.txt || true
+          if [ -s changed.txt ]; then echo "::warning::pre-existing files changed by kpkg:"; head -20 changed.txt; fi
+
+          # none of the new paths may go through a symlinked directory of the rootfs: the app unpacks the pack
+          # from OUTSIDE proot, where an absolute symlink such as /lib -> /usr/lib points nowhere.
+          bad=0
+          while IFS= read -r p; do
+            acc=""
+            IFS=/ read -ra parts <<< "$(dirname "$p")"
+            for c in "${parts[@]}"; do
+              [ "$c" = . ] && continue
+              acc="${acc:+$acc/}$c"
+              if sudo test -L "target/$acc"; then echo "::error::$p goes through the symlink $acc"; bad=1; break; fi
+            done
+          done < pack.list
+          [ "$bad" = 0 ] || exit 1
+
+          test -s pack.list
+          grep -qE '^usr/bin/openbox$' pack.list || { echo "::error::usr/bin/openbox is not in the pack"; exit 1; }
+          mkdir -p dist
+          OUT="dist/kyanite-gui-deps-${{ matrix.name }}.tar.xz"
+          sudo tar -C target --numeric-owner --owner=0 --group=0 --no-recursion -T pack.list -cf - | xz -9e -T0 > "$OUT"
+          ls -l "$OUT"
+          wc -l pack.list
+          du -sh --apparent-size dist || true
+          # human-readable record of what is inside
+          { echo "arch: ${{ matrix.name }} (debian ${{ matrix.debian }})"; echo "packages: $PKGS"; echo; cat installed.txt; } > "dist/kyanite-gui-deps-${{ matrix.name }}.txt"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kyanite-gui-deps-${{ matrix.name }}
+          path: dist/*

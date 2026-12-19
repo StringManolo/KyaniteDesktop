@@ -94,9 +94,15 @@ jobs:
   # ---------------------------------------------------------------
   # Release (tags v*): all binaries + wallpapers.
   # ---------------------------------------------------------------
+  # Openbox + curl + xterm (and their Debian dependencies) per architecture, built with kpkg from the
+  # Kyanite rootfs release; KyaniteAndroid embeds it so the GUI checkbox needs no network.
+  gui-deps:
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/gui-deps.yml
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, android]
+    needs: [linux, android, gui-deps]
     runs-on: ubuntu-latest
     permissions:
       contents: write
