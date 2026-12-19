@@ -136,8 +136,8 @@ const RC: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
     <popupFixedPosition><x>10</x><y>10</y></popupFixedPosition>
   </resize>
   <margins>
-    <top>@MARGIN@</top>
-    <bottom>@MARGIN@</bottom>
+    <top>@MARGIN_TOP@</top>
+    <bottom>@MARGIN_BOTTOM@</bottom>
     <left>0</left>
     <right>0</right>
   </margins>
@@ -322,10 +322,16 @@ pub fn write_config(cfg: &Config) {
     let _ = std::fs::create_dir_all(&theme_dir);
     let _ = std::fs::create_dir_all(&rc_dir);
 
-    let me = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.to_str().map(|s| s.to_string()))
-        .unwrap_or_else(|| "kyanite-desktop".to_string());
+    // Openbox runs inside the rootfs (launch agent) when KYANITE_AGENT_WM is set:
+    // there the native binary's path does not exist, the rootfs copy does.
+    let me = if std::env::var_os("KYANITE_AGENT_WM").is_some() {
+        "/usr/local/bin/kyanite-desktop".to_string()
+    } else {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.to_str().map(|s| s.to_string()))
+            .unwrap_or_else(|| "kyanite-desktop".to_string())
+    };
 
     if let Err(e) = std::fs::write(format!("{}/themerc", theme_dir), THEMERC) {
         klog!("[Desktop] cannot write theme: {}", e);
@@ -341,26 +347,19 @@ pub fn write_config(cfg: &Config) {
         }
     } else {
         // Unmanaged bars are invisible to Openbox, so it must be told to keep
-        // windows (maximise, placement) off them: both bars have the same height.
-        let margin = if crate::config::panel_unmanaged(cfg) {
+        // windows (maximise, placement) off them.
+        let bar = if crate::config::panel_unmanaged(cfg) {
             crate::config::bar_height(cfg.scale)
         } else {
             0
         };
-        let mut rc = RC
-            .replace("@MARGIN@", &margin.to_string())
+        let margin_top = if cfg.top { bar } else { 0 };
+        let margin_bottom = if cfg.bottom { bar } else { 0 };
+        let rc = RC
+            .replace("@MARGIN_TOP@", &margin_top.to_string())
+            .replace("@MARGIN_BOTTOM@", &margin_bottom.to_string())
             .replace("@TERMINAL@", &util::xml_escape(&cfg.terminal))
             .replace("@SELF@", &util::xml_escape(&me));
-        // Diagnostics: `touch ~/logs/no_client_grab` removes the Client mouse
-        // context, so Openbox installs no passive pointer grab on client windows.
-        if crate::log::flag("no_client_grab") {
-            if let Some(a) = rc.find("    <context name=\"Client\">") {
-                if let Some(rel) = rc[a..].find("    </context>\n") {
-                    rc.replace_range(a..a + rel + "    </context>\n".len(), "");
-                    klog!("[Desktop] rc.xml: Client mouse context removed (no_client_grab)");
-                }
-            }
-        }
         write_generated(&rc_path, &rc);
     }
 

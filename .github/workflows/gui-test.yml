@@ -15,14 +15,6 @@ env:
 
 jobs:
   gui:
-    # Two runs: the panel as a normal Openbox-managed dock (override=0) and as
-    # an unmanaged window (override=1, diagnostics). If only one of them
-    # reacts to clicks, the window manager is what swallows the events.
-    strategy:
-      fail-fast: false
-      matrix:
-        override: ['0', '1']
-    name: gui (override=${{ matrix.override }})
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -37,8 +29,6 @@ jobs:
         run: cargo build --release
 
       - name: Start X + desktop
-        env:
-          KYANITE_PANEL_OVERRIDE: ${{ matrix.override }}
         run: |
           mkdir -p shots logs ~/Pictures/Wallpapers ~/.config/kyanite ~/.local/share/applications
           export DISPLAY=:99
@@ -69,18 +59,13 @@ jobs:
           test -s top.id && test -s bottom.id
           xprop -id "$(cat top.id)" _NET_WM_STRUT_PARTIAL
           import -window root shots/01-desktop.png
-          xwininfo -root -tree > shots/tree-before.txt || true
-          xprop -id "$(cat top.id)" > shots/top-props.txt || true
 
-      - name: Click Applications menu
+      - name: Click the logo menu
         run: |
           export DISPLAY=:99
-          # "Applications" is the first entry after the logo on the top bar
-          xdotool mousemove 60 13
+          # the logo button is at the left end of the top bar
+          xdotool mousemove 13 13
           sleep 0.5
-          # which top-level window is under the pointer? (top bar expected)
-          xdotool getmouselocation --shell | tee shots/pointer.txt
-          echo "top bar id: $(cat top.id)"
           xdotool click 1
           sleep 1
           import -window root shots/02-applications-open.png
@@ -115,7 +100,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: gui-test-override-${{ matrix.override }}
+          name: gui-test
           path: |
             shots/
             session.log

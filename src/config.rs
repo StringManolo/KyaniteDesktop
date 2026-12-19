@@ -377,17 +377,11 @@ pub fn bar_height(scale: f32) -> u16 {
 /// Are the bars created as unmanaged (override-redirect) windows?
 /// Managed bars never received a pointer event under Openbox, so unmanaged is
 /// the default; Openbox is told to keep windows off the bars via its margins.
-/// Precedence: marker file `panel_managed` (force managed), env
-/// KYANITE_PANEL_OVERRIDE=0/1, marker file `panel_override`, then the
-/// `panel_override` key of desktop.conf.
+/// `KYANITE_PANEL_OVERRIDE=0|1` wins over the `panel_override` key.
 pub fn panel_unmanaged(cfg: &Config) -> bool {
-    if crate::log::flag("panel_managed") {
-        return false;
-    }
     match std::env::var("KYANITE_PANEL_OVERRIDE").as_deref() {
-        Ok("0") => return false,
-        Ok("1") => return true,
-        _ => {}
+        Ok("0") => false,
+        Ok("1") => true,
+        _ => cfg.panel_override,
     }
-    crate::log::flag("panel_override") || cfg.panel_override
 }

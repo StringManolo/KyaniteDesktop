@@ -19,6 +19,7 @@ pub enum TaskAct {
 pub enum Act {
     None,
     Run(Vec<String>, Option<String>), // argv, working directory
+    Ctl(String),                      // command for this desktop's own control socket
     Task(TaskAct),
 }
 
@@ -57,18 +58,19 @@ impl MItem {
     }
 }
 
-fn me() -> String {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.to_str().map(|s| s.to_string()))
-        .unwrap_or_else(|| "kyanite-desktop".to_string())
+/// Item that sends `<args>` to the running session (`kyanite-desktop next`...),
+/// in-process: no program has to be started.
+fn ctl(label: &str, args: &[&str]) -> MItem {
+    MItem::item(label, Act::Ctl(args.join(" ")))
 }
 
-/// Item that runs `kyanite-desktop <args>` (talks to the running session).
-fn ctl(label: &str, args: &[&str]) -> MItem {
-    let mut v = vec![me()];
-    v.extend(args.iter().map(|s| s.to_string()));
-    MItem::item(label, Act::Run(v, None))
+/// The menu of the logo button: applications by category, then Places and System.
+pub fn main_menu(cfg: &Config) -> Vec<MItem> {
+    let mut v = applications(cfg);
+    v.push(MItem::sep());
+    v.push(MItem::sub("Places", places(cfg)));
+    v.push(MItem::sub("System", system()));
+    v
 }
 
 pub fn applications(cfg: &Config) -> Vec<MItem> {

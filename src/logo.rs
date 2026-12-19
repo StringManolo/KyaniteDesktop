@@ -1,0 +1,83 @@
+//! The Kyanite logo on the left of the top bar (assets/logo.png, compiled in).
+
+use crate::draw::Canvas;
+
+static LOGO_PNG: &[u8] = include_bytes!("../assets/logo.png");
+
+pub struct Logo {
+    pub w: usize,
+    pub h: usize,
+    rgb: Vec<u32>, // premultiplied 0x00RRGGBB
+    alpha: Vec<u8>,
+}
+
+impl Logo {
+    pub fn blit(&self, cv: &mut Canvas, x: i32, y: i32) {
+        cv.blit_premul(x, y, self.w, self.h, &self.rgb, &self.alpha);
+    }
+}
+
+/// Decode the PNG and scale it down to `height` pixels (aspect ratio kept,
+/// area average on premultiplied colours, so the edges stay clean).
+pub fn load(height: usize) -> Option<Logo> {
+    let mut dec = png::Decoder::new(LOGO_PNG);
+    dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut rd = dec.read_info().ok()?;
+    let mut buf = vec![0u8; rd.output_buffer_size()];
+    let info = rd.next_frame(&mut buf).ok()?;
+    let (sw, sh) = (info.width as usize, info.height as usize);
+    if sw == 0 || sh == 0 || height == 0 {
+        return None;
+    }
+    let ch = match info.color_type {
+        png::ColorType::Grayscale => 1,
+        png::ColorType::GrayscaleAlpha => 2,
+        png::ColorType::Rgb => 3,
+        png::ColorType::Rgba => 4,
+        _ => return None,
+    };
+    let stride = info.line_size;
+    // straight RGBA of one source pixel
+    let get = |x: usize, y: usize| -> (u32, u32, u32, u32) {
+        let p = &buf[y * stride + x * ch..y * stride + x * ch + ch];
+        match ch {
+            1 => (p[0] as u32, p[0] as u32, p[0] as u32, 255),
+            2 => (p[0] as u32, p[0] as u32, p[0] as u32, p[1] as u32),
+            3 => (p[0] as u32, p[1] as u32, p[2] as u32, 255),
+            _ => (p[0] as u32, p[1] as u32, p[2] as u32, p[3] as u32),
+        }
+    };
+
+    let th = height;
+    let tw = ((sw * th + sh / 2) / sh).max(1);
+    let mut rgb = Vec::with_capacity(tw * th);
+    let mut alpha = Vec::with_capacity(tw * th);
+    for dy in 0..th {
+        let y0 = dy * sh / th;
+        let y1 = (((dy + 1) * sh) / th).max(y0 + 1).min(sh);
+        for dx in 0..tw {
+            let x0 = dx * sw / tw;
+            let x1 = (((dx + 1) * sw) / tw).max(x0 + 1).min(sw);
+            let (mut r, mut g, mut b, mut a, mut n) = (0u64, 0u64, 0u64, 0u64, 0u64);
+            for yy in y0..y1 {
+                for xx in x0..x1 {
+                    let (pr, pg, pb, pa) = get(xx, yy);
+                    r += (pr * pa / 255) as u64;
+                    g += (pg * pa / 255) as u64;
+                    b += (pb * pa / 255) as u64;
+                    a += pa as u64;
+                    n += 1;
+                }
+            }
+            let n = n.max(1);
+            rgb.push((((r / n) as u32) << 16) | (((g / n) as u32) << 8) | ((b / n) as u32));
+            alpha.push((a / n) as u8);
+        }
+    }
+    Some(Logo {
+        w: tw,
+        h: th,
+        rgb,
+        alpha,
+    })
+}

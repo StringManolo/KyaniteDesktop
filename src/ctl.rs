@@ -121,6 +121,26 @@ pub fn serve(
         .ok();
 }
 
+/// Send a command to the running session from inside the process (the panel
+/// menus use this: the desktop's own binary may not exist inside the rootfs,
+/// where programs started from the panel run).
+pub fn send(line: &str) {
+    let path = util::ctl_socket_path();
+    let line = line.to_string();
+    thread::spawn(move || match UnixStream::connect(&path) {
+        Ok(mut s) => {
+            let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+            let _ = s.write_all(format!("{}\n", line).as_bytes());
+            let mut out = String::new();
+            let _ = s.read_to_string(&mut out);
+            if out.starts_with("error") {
+                klog!("[Panel] command {:?}: {}", line, out.trim());
+            }
+        }
+        Err(e) => klog!("[Panel] command {:?}: control socket {}: {}", line, path, e),
+    });
+}
+
 /// Client side. Returns the process exit code.
 pub fn client(line: &str) -> i32 {
     let path = util::ctl_socket_path();

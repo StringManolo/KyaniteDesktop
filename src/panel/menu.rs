@@ -217,9 +217,7 @@ impl Panel {
 
     fn open_bar_menu(&mut self, kind: HitKind, hit: Hit, is_top: bool) {
         let items = match kind {
-            HitKind::Menu(0) => menus::applications(&self.cfg),
-            HitKind::Menu(1) => menus::places(&self.cfg),
-            HitKind::Menu(2) => menus::system(),
+            HitKind::Menu(0) => menus::main_menu(&self.cfg),
             HitKind::Window(id) => match self.tasks.iter().find(|t| t.id == id) {
                 Some(t) => menus::task_menu(id, t.hidden, t.maximized, self.n_desk, self.cur_desk),
                 None => return,
@@ -351,9 +349,6 @@ impl Panel {
             }
             return;
         }
-        if self.debug {
-            klog!("[Panel] bar_press top={} x={} hit={}", is_top, x, hit.is_some());
-        }
         let hit = match hit {
             Some(h) => h,
             None => return,
@@ -397,6 +392,7 @@ impl Panel {
         match act {
             Act::None => {}
             Act::Run(argv, cwd) => apps::spawn(&argv, cwd.as_deref()),
+            Act::Ctl(line) => crate::ctl::send(&line),
             Act::Task(t) => match t {
                 // EWMH client messages to the root window (source = pager).
                 TaskAct::Activate(id) => {

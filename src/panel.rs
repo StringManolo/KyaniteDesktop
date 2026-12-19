@@ -26,7 +26,6 @@ use crate::xfmt::{self, Fmt};
 mod menu;
 
 const FONT: &[u8] = include_bytes!("../assets/font.ttf");
-const MENUS: [&str; 3] = ["Applications", "Places", "System"];
 const ALL_DESKTOPS: u32 = 0xFFFF_FFFF;
 
 x11rb::atom_manager! {
@@ -211,12 +210,9 @@ impl Bar {
                 EventMask::EXPOSURE
                     | EventMask::BUTTON_PRESS
                     | EventMask::POINTER_MOTION
-                    | EventMask::LEAVE_WINDOW
-                    | EventMask::ENTER_WINDOW
-                    | EventMask::BUTTON_RELEASE
-                    | EventMask::STRUCTURE_NOTIFY,
+                    | EventMask::LEAVE_WINDOW,
             );
-        // KYANITE_PANEL_OVERRIDE=1: unmanaged bars (diagnostics only).
+        // Unmanaged bars: the window manager does not frame them (see config::panel_unmanaged).
         let aux = if or { aux.override_redirect(1u32) } else { aux };
         conn.create_window(
             0,
@@ -282,36 +278,6 @@ impl Bar {
         )?;
         set_struts(conn, atoms, win, top, h, w)?;
 
-        // WM_NORMAL_HINTS: the position/size are explicit (USPosition |
-        // USSize | PPosition | PSize), so the window manager must not
-        // "place" the bar with its own policy (that put both bars near the
-        // centre of the screen on the first load).
-        let mut nh = [0u32; 18];
-        nh[0] = 1 | 2 | 4 | 8;
-        nh[2] = y as i32 as u32;
-        nh[3] = w as u32;
-        nh[4] = h as u32;
-        conn.change_property32(
-            PropMode::REPLACE,
-            win,
-            AtomEnum::WM_NORMAL_HINTS,
-            AtomEnum::WM_SIZE_HINTS,
-            &nh,
-        )?;
-        // WM_HINTS: InputHint (input = false: never ask for keyboard focus)
-        // and StateHint (NormalState).
-        let mut wh = [0u32; 9];
-        wh[0] = 1 | 2;
-        wh[1] = 0;
-        wh[2] = 1;
-        conn.change_property32(
-            PropMode::REPLACE,
-            win,
-            AtomEnum::WM_HINTS,
-            AtomEnum::WM_HINTS,
-            &wh,
-        )?;
-
         let gc = conn.generate_id()?;
         conn.create_gc(gc, win, &CreateGCAux::new())?;
         conn.map_window(win)?;
@@ -367,38 +333,6 @@ impl Bar {
     }
 }
 
-/// Short text for an event (the Debug output of x11rb events hides the fields).
-fn brief(ev: &Event) -> String {
-    match ev {
-        Event::ButtonPress(e) | Event::ButtonRelease(e) => format!(
-            "Button event={:#x} child={:#x} at ({}, {}) detail={}",
-            e.event, e.child, e.event_x, e.event_y, e.detail
-        ),
-        Event::MotionNotify(e) => format!(
-            "Motion event={:#x} child={:#x} at ({}, {})",
-            e.event, e.child, e.event_x, e.event_y
-        ),
-        Event::EnterNotify(e) | Event::LeaveNotify(e) => format!(
-            "Enter/Leave event={:#x} child={:#x} at ({}, {}) mode={:?}",
-            e.event, e.child, e.event_x, e.event_y, e.mode
-        ),
-        Event::ReparentNotify(e) => format!(
-            "ReparentNotify window={:#x} new parent={:#x} at ({}, {})",
-            e.window, e.parent, e.x, e.y
-        ),
-        Event::MapNotify(e) => format!("MapNotify window={:#x}", e.window),
-        Event::ConfigureNotify(e) => format!(
-            "ConfigureNotify window={:#x} {}x{}{:+}{:+}",
-            e.window, e.width, e.height, e.x, e.y
-        ),
-        Event::Expose(e) => format!(
-            "Expose window={:#x} {}x{}{:+}{:+} count={}",
-            e.window, e.width, e.height, e.x, e.y, e.count
-        ),
-        other => format!("{:?}", other),
-    }
-}
-
 /// Send the canvas to the window.
 fn present(conn: &RustConnection, bar: &Bar, fmt: Fmt) {
     xfmt::upload(conn, bar.win, bar.gc, bar.w as usize, bar.h as usize, &bar.cv.buf, fmt);
@@ -414,7 +348,15 @@ fn draw_button(cv: &mut Canvas, x: i32, y: i32, w: i32, h: i32, th: &Theme, acti
     }
 }
 
-fn draw_top(bar: &mut Bar, th: &Theme, text: &mut Text, scale: f32, clock: &str, user: &str) {
+fn draw_top(
+    bar: &mut Bar,
+    th: &Theme,
+    text: &mut Text,
+    logo: Option<&crate::logo::Logo>,
+    scale: f32,
+    clock: &str,
+    user: &str,
+) {
     let w = bar.w as i32;
     let h = bar.h as i32;
     let pad = (6.0 * scale).round() as i32;
@@ -424,24 +366,24 @@ fn draw_top(bar: &mut Bar, th: &Theme, text: &mut Text, scale: f32, clock: &str,
     bar.cv.rect(0, h - 1, w, 1, th.top_line);
     bar.hits.clear();
 
-    let mut x = pad;
-    text.draw(&mut bar.cv, x, base, "◆", th.accent);
-    x += text.measure("◆") + pad;
-
-    for (i, label) in MENUS.iter().enumerate() {
-        let iw = text.measure(label) + 2 * pad;
-        let kind = HitKind::Menu(i);
-        let hov = bar.hover == Some(kind);
-        if hov {
-            bar.cv.vgrad(x, 1, iw, h - 2, th.top_hover_a, th.top_hover_b);
-        }
-        let col = if hov { th.top_hover_fg } else { th.top_fg };
-        text.draw(&mut bar.cv, x + pad, base, label, col);
-        bar.hits.push(Hit { x, w: iw, kind });
-        x += iw;
+    // The logo opens the main menu (applications, places, system).
+    let (icon_w, icon_h) = match logo {
+        Some(l) => (l.w as i32, l.h as i32),
+        None => (text.measure("◆"), 0),
+    };
+    let bw = icon_w + 2 * pad;
+    let kind = HitKind::Menu(0);
+    if bar.hover == Some(kind) {
+        bar.cv.vgrad(0, 1, bw, h - 2, th.top_hover_a, th.top_hover_b);
     }
+    match logo {
+        Some(l) => l.blit(&mut bar.cv, pad, (h - icon_h) / 2),
+        None => text.draw(&mut bar.cv, pad, base, "◆", th.accent),
+    }
+    bar.hits.push(Hit { x: 0, w: bw, kind });
+    let mut x = bw;
 
-    // Launcher: terminal.
+    // Launcher: terminal. (The rest of the bar is reserved for pinned icons.)
     x += pad;
     {
         let label = ">_";
@@ -575,16 +517,7 @@ struct Panel {
     unmanaged: bool,
     esc: u8,
     showing: bool,
-    debug: bool,
-    fixes: u32,
-    ev_total: u64,
-    prop_total: u64,
-    ev_logged: u32,
-    motion_logged: u32,
-    ptr_logged: u32,
-    last_ptr: Option<(i16, i16, u32, KeyButMask)>,
-    started: std::time::Instant,
-    dump_at: Vec<u64>,
+    logo: Option<crate::logo::Logo>,
 }
 
 impl Panel {
@@ -772,25 +705,6 @@ impl Panel {
     }
 
     fn on_event(&mut self, ev: Event) {
-        self.ev_total += 1;
-        if self.debug {
-            match &ev {
-                Event::PropertyNotify(_) => self.prop_total += 1,
-                Event::ClientMessage(_) | Event::ButtonPress(_) => {}
-                Event::MotionNotify(_) => {
-                    if self.motion_logged < 40 {
-                        self.motion_logged += 1;
-                        klog!("[Panel] event #{}: {}", self.ev_total, brief(&ev));
-                    }
-                }
-                _ => {
-                    if self.ev_logged < 400 {
-                        self.ev_logged += 1;
-                        klog!("[Panel] event #{}: {}", self.ev_total, brief(&ev));
-                    }
-                }
-            }
-        }
         match ev {
             Event::Expose(e) => {
                 if e.count == 0 {
@@ -809,12 +723,6 @@ impl Panel {
                 }
             }
             Event::ButtonPress(e) => {
-                if self.debug {
-                    klog!(
-                        "[Panel] ButtonPress win={:#x} x={} y={} button={}",
-                        e.event, e.event_x, e.event_y, e.detail
-                    );
-                }
                 self.on_press(e.event, e.event_x as i32, e.event_y as i32, e.detail);
             }
             Event::KeyPress(e) => {
@@ -826,23 +734,12 @@ impl Panel {
             Event::ConfigureNotify(e) => {
                 if e.window == self.root {
                     self.dirty_geom = true;
-                } else {
-                    self.fix_bar_pos(e.window);
                 }
             }
             Event::ClientMessage(e) => {
-                if e.type_ == self.atoms.KYANITE_PANEL_TICK {
-                    self.on_tick();
-                }
-            }
-            Event::ReparentNotify(e) => {
-                if self.is_bar(e.window) {
-                    self.dump_tree("bar reparented by the window manager");
-                }
-            }
-            Event::MapNotify(e) => {
-                if self.is_bar(e.window) {
-                    self.dump_tree("bar mapped");
+                // The once-a-minute tick: a safety net that keeps unmanaged bars on top.
+                if e.type_ == self.atoms.KYANITE_PANEL_TICK && self.unmanaged {
+                    self.raise_ui();
                 }
             }
             _ => {}
@@ -865,241 +762,6 @@ impl Panel {
         let _ = self.conn.flush();
     }
 
-    fn is_bar(&self, w: u32) -> bool {
-        [self.top.as_ref(), self.bottom.as_ref()]
-            .into_iter()
-            .flatten()
-            .any(|b| b.win == w)
-    }
-
-    /// One line about a window: geometry, map state, event masks, name.
-    fn describe(&self, w: u32) -> String {
-        let g = self.conn.get_geometry(w).ok().and_then(|c| c.reply().ok());
-        let a = self
-            .conn
-            .get_window_attributes(w)
-            .ok()
-            .and_then(|c| c.reply().ok());
-        let name = prop_string(&self.conn, w, AtomEnum::WM_NAME.into(), 0).unwrap_or_default();
-        let geo = g
-            .map(|g| format!("{}x{}{:+}{:+} bw={}", g.width, g.height, g.x, g.y, g.border_width))
-            .unwrap_or_else(|| "?".into());
-        let attr = a
-            .map(|a| {
-                format!(
-                    "map={:?} or={} mine={:?} all={:?} dnp={:?}",
-                    a.map_state,
-                    a.override_redirect,
-                    a.your_event_mask,
-                    a.all_event_masks,
-                    a.do_not_propagate_mask
-                )
-            })
-            .unwrap_or_else(|| "?".into());
-        format!(
-            "{:#x}{} {} {} name={:?}",
-            w,
-            if self.is_bar(w) { " (OUR BAR)" } else { "" },
-            geo,
-            attr,
-            name
-        )
-    }
-
-    /// Diagnostics: top-level windows (bottom to top) and, for each bar, the
-    /// frame the window manager put it in and everything inside that frame.
-    fn dump_tree(&self, tag: &str) {
-        klog!(
-            "[Panel] --- window tree ({}) after {} s: events={} (property={}) root={}x{} ---",
-            tag,
-            self.started.elapsed().as_secs(),
-            self.ev_total,
-            self.prop_total,
-            self.sw,
-            self.sh
-        );
-        if let Some(p) = self
-            .conn
-            .query_pointer(self.root)
-            .ok()
-            .and_then(|c| c.reply().ok())
-        {
-            klog!(
-                "[Panel] pointer at ({}, {}) in top-level window {:#x}",
-                p.root_x,
-                p.root_y,
-                p.child
-            );
-        }
-        if let Some(tree) = self
-            .conn
-            .query_tree(self.root)
-            .ok()
-            .and_then(|c| c.reply().ok())
-        {
-            let mut hidden = 0;
-            for (i, &w) in tree.children.iter().enumerate().take(80) {
-                let d = self.describe(w);
-                if d.contains("map=UNMAPPED") && !d.contains("OUR BAR") {
-                    hidden += 1;
-                    continue;
-                }
-                klog!("[Panel] z#{} {}", i, d);
-            }
-            klog!("[Panel] ({} unmapped windows not shown; z#0 is the bottom)", hidden);
-        }
-        for b in [self.top.as_ref(), self.bottom.as_ref()].into_iter().flatten() {
-            let parent = self
-                .conn
-                .query_tree(b.win)
-                .ok()
-                .and_then(|c| c.reply().ok())
-                .map(|t| t.parent);
-            klog!("[Panel] bar {:#x}: parent={:?} (root={:#x})", b.win, parent, self.root);
-            klog!("[Panel]   client {}", self.describe(b.win));
-            if let Some(p) = parent {
-                if p != self.root {
-                    klog!("[Panel]   frame {}", self.describe(p));
-                    if let Some(t) = self.conn.query_tree(p).ok().and_then(|c| c.reply().ok()) {
-                        let mut hidden = 0;
-                        for (i, &c) in t.children.iter().enumerate().take(80) {
-                            let d = self.describe(c);
-                            if d.contains("map=UNMAPPED") {
-                                hidden += 1;
-                                continue;
-                            }
-                            klog!("[Panel]     inside the frame, z#{}: {}", i, d);
-                        }
-                        klog!("[Panel]     ({} unmapped children not shown; z#0 is the bottom)", hidden);
-                    }
-                }
-            }
-        }
-    }
-
-    /// Short description of a top-level window (for the pointer probe).
-    fn short(&self, w: u32) -> String {
-        let geo = self
-            .conn
-            .get_geometry(w)
-            .ok()
-            .and_then(|c| c.reply().ok())
-            .map(|g| format!("{}x{}{:+}{:+}", g.width, g.height, g.x, g.y))
-            .unwrap_or_else(|| "?".into());
-        let is_bar_frame = [self.top.as_ref(), self.bottom.as_ref()]
-            .into_iter()
-            .flatten()
-            .any(|b| {
-                self.conn
-                    .query_tree(b.win)
-                    .ok()
-                    .and_then(|c| c.reply().ok())
-                    .map(|t| t.parent == w)
-                    .unwrap_or(false)
-            });
-        let what = if is_bar_frame {
-            " (frame of one of our bars)"
-        } else if self.is_bar(w) {
-            " (our bar, unmanaged)"
-        } else {
-            ""
-        };
-        format!("{:#x} {}{}", w, geo, what)
-    }
-
-    /// Where is the pointer and which top-level window is under it? Logged
-    /// only when it changes, so touching the bars leaves a trace even if no
-    /// X event ever reaches the panel.
-    fn probe_pointer(&mut self) {
-        if !self.debug || self.ptr_logged >= 1500 {
-            return;
-        }
-        let p = match self
-            .conn
-            .query_pointer(self.root)
-            .ok()
-            .and_then(|c| c.reply().ok())
-        {
-            Some(p) => p,
-            None => return,
-        };
-        let cur = (p.root_x, p.root_y, p.child, p.mask);
-        if self.last_ptr == Some(cur) {
-            return;
-        }
-        self.last_ptr = Some(cur);
-        self.ptr_logged += 1;
-        let over = if p.child != 0 {
-            self.short(p.child)
-        } else {
-            "root window".to_string()
-        };
-        klog!(
-            "[Panel] pointer ({}, {}) buttons={:?} top-level under it: {}",
-            p.root_x,
-            p.root_y,
-            p.mask,
-            over
-        );
-    }
-
-    fn on_tick(&mut self) {
-        self.probe_pointer();
-        if self.unmanaged {
-            self.raise_ui(); // safety net; a no-op when already on top
-        }
-        let el = self.started.elapsed().as_secs();
-        if let Some(&t) = self.dump_at.first() {
-            if el >= t {
-                self.dump_at.remove(0);
-                self.dump_tree("timed");
-            }
-        }
-    }
-
-    /// If the window manager moved one of our bars (placement on first map,
-    /// restart of the WM, ...), put it back where it belongs.
-    fn fix_bar_pos(&mut self, win: u32) {
-        let found = [self.top.as_ref(), self.bottom.as_ref()]
-            .into_iter()
-            .flatten()
-            .find(|b| b.win == win)
-            .map(|b| (b.h as i32, b.top));
-        let (bh, top) = match found {
-            Some(f) => f,
-            None => return,
-        };
-        if self.fixes >= 30 {
-            return; // do not fight a window manager forever
-        }
-        let want_y = if top { 0 } else { (self.sh as i32 - bh).max(0) };
-        let rc = self
-            .conn
-            .translate_coordinates(win, self.root, 0, 0)
-            .ok()
-            .and_then(|c| c.reply().ok());
-        if let Some(r) = rc {
-            if r.dst_x as i32 != 0 || r.dst_y as i32 != want_y {
-                if self.debug {
-                    klog!(
-                        "[Panel] bar {:#x} at ({}, {}), moving to (0, {})",
-                        win, r.dst_x, r.dst_y, want_y
-                    );
-                }
-                self.fixes += 1;
-                let _ = self.conn.configure_window(
-                    win,
-                    &ConfigureWindowAux::new()
-                        .x(0)
-                        .y(want_y)
-                        .width(self.sw as u32)
-                        .height(bh as u32),
-                );
-                let _ = self.conn.flush();
-            }
-        }
-    }
-
     fn apply_geometry(&mut self) {
         let geo = match self
             .conn
@@ -1115,7 +777,6 @@ impl Panel {
         }
         self.sw = geo.width;
         self.sh = geo.height;
-        self.fixes = 0;
         self.close_menus();
         if let Some(b) = self.top.as_mut() {
             let _ = b.resize(&self.conn, &self.atoms, geo.width, geo.height);
@@ -1133,6 +794,7 @@ impl Panel {
                 &mut bar,
                 &self.theme,
                 &mut self.text,
+                self.logo.as_ref(),
                 self.scale,
                 &self.clock,
                 &self.user,
@@ -1280,54 +942,25 @@ pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
     {
         let conn2 = Arc::clone(&conn);
         let tick_atom = atoms.KYANITE_PANEL_TICK;
-        std::thread::spawn(move || {
-            // Two extra wake-ups (3 s and 6 s after start) so the diagnostics
-            // dump runs even if no X event ever reaches the panel.
-            let mut extra: Vec<u64> = vec![3, 3];
-            loop {
-                let wait = match extra.pop() {
-                    Some(s) => s,
-                    None => {
-                        let now = SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .map(|d| d.as_secs())
-                            .unwrap_or(0);
-                        61 - (now % 60)
-                    }
-                };
-                std::thread::sleep(Duration::from_secs(wait));
-                let ev = ClientMessageEvent::new(32, tick_win, tick_atom, [0u32; 5]);
-                if conn2
-                    .send_event(false, tick_win, EventMask::NO_EVENT, ev)
-                    .is_err()
-                    || conn2.flush().is_err()
-                {
-                    break;
-                }
+        std::thread::spawn(move || loop {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            std::thread::sleep(Duration::from_secs(61 - (now % 60)));
+            let ev = ClientMessageEvent::new(32, tick_win, tick_atom, [0u32; 5]);
+            if conn2
+                .send_event(false, tick_win, EventMask::NO_EVENT, ev)
+                .is_err()
+                || conn2.flush().is_err()
+            {
+                break;
             }
         });
     }
 
-    // Pointer probe: 2 wake-ups per second during the first 3 minutes (the
-    // handler logs where the pointer is when it moves or a button changes).
-    {
-        let conn3 = Arc::clone(&conn);
-        let tick_atom = atoms.KYANITE_PANEL_TICK;
-        std::thread::spawn(move || {
-            for _ in 0..1800 {
-                std::thread::sleep(Duration::from_millis(100));
-                let ev = ClientMessageEvent::new(32, tick_win, tick_atom, [1u32, 0, 0, 0, 0]);
-                if conn3
-                    .send_event(false, tick_win, EventMask::NO_EVENT, ev)
-                    .is_err()
-                    || conn3.flush().is_err()
-                {
-                    break;
-                }
-            }
-        });
-    }
-
+    // The logo is as tall as the bar minus a small margin.
+    let logo_h = (bar_h as i32 - 2 * (4.0 * scale).round() as i32).max(8) as usize;
     let mut panel = Panel {
         conn: Arc::clone(&conn),
         atoms,
@@ -1354,16 +987,7 @@ pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
         unmanaged: or,
         esc: find_keycode(&conn, &setup, 0xff1b),
         showing: false,
-        debug: std::env::var_os("KYANITE_QUIET").is_none(),
-        fixes: 0,
-        ev_total: 0,
-        prop_total: 0,
-        ev_logged: 0,
-        motion_logged: 0,
-        ptr_logged: 0,
-        last_ptr: None,
-        started: std::time::Instant::now(),
-        dump_at: vec![3, 6, 12, 20, 30, 60],
+        logo: crate::logo::load(logo_h),
         dirty_top: true,
         dirty_bottom: true,
         dirty_geom: false,
@@ -1373,58 +997,12 @@ pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
     panel.refresh_active();
     panel.update();
     klog!(
-        "[Panel] started: screen {}x{} bar_h={} scale={} override={} top={:?} bottom={:?}",
+        "[Panel] started: screen {}x{}, bar height {}, bars {}",
         sw,
         sh,
         bar_h,
-        scale,
-        or,
-        panel.top.as_ref().map(|b| b.win),
-        panel.bottom.as_ref().map(|b| b.win)
+        if or { "unmanaged" } else { "managed" }
     );
-    for b in [panel.top.as_ref(), panel.bottom.as_ref()].into_iter().flatten() {
-        for h in &b.hits {
-            klog!("[Panel] bar {:#x} hit x={}..{} {:?}", b.win, h.x, h.x + h.w, h.kind);
-        }
-    }
-    let pad_on = crate::log::flag("pad");
-    klog!(
-        "[Panel] marker files: panel_override={} pad={}",
-        or,
-        pad_on
-    );
-    if pad_on {
-        // Test pad: a white box in the middle of the screen, NOT managed by the
-        // window manager. If it gets pointer events and the bars do not, the
-        // problem is how the window manager treats the bars.
-        let pad = conn.generate_id()?;
-        let aux = CreateWindowAux::new()
-            .background_pixel(screen.white_pixel)
-            .override_redirect(1u32)
-            .event_mask(
-                EventMask::BUTTON_PRESS
-                    | EventMask::BUTTON_RELEASE
-                    | EventMask::POINTER_MOTION
-                    | EventMask::ENTER_WINDOW
-                    | EventMask::LEAVE_WINDOW,
-            );
-        conn.create_window(
-            0,
-            pad,
-            screen.root,
-            (sw / 2) as i16 - 60,
-            (sh / 2) as i16 - 40,
-            120,
-            80,
-            0,
-            WindowClass::INPUT_OUTPUT,
-            0,
-            &aux,
-        )?;
-        conn.map_window(pad)?;
-        conn.flush()?;
-        klog!("[Panel] test pad {:#x}: white 120x80 box in the middle of the screen", pad);
-    }
 
     loop {
         let ev = match conn.wait_for_event() {

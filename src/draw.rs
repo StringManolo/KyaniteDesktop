@@ -54,6 +54,32 @@ impl Canvas {
         self.rect(x + w - 1, y, 1, h, c);
     }
 
+    /// Draw an image whose colours are premultiplied by its alpha.
+    pub fn blit_premul(&mut self, x: i32, y: i32, w: usize, h: usize, rgb: &[u32], alpha: &[u8]) {
+        for yy in 0..h {
+            for xx in 0..w {
+                let i = yy * w + xx;
+                let a = alpha[i] as u32;
+                if a == 0 {
+                    continue;
+                }
+                let (dx, dy) = (x + xx as i32, y + yy as i32);
+                if dx < 0 || dy < 0 || dx >= self.w as i32 || dy >= self.h as i32 {
+                    continue;
+                }
+                let di = dy as usize * self.w + dx as usize;
+                let d = self.buf[di];
+                let s = rgb[i];
+                let ch = |sh: u32| -> u32 {
+                    let sc = (s >> sh) & 0xFF;
+                    let dc = (d >> sh) & 0xFF;
+                    (sc + (dc * (255 - a) + 127) / 255).min(255)
+                };
+                self.buf[di] = (ch(16) << 16) | (ch(8) << 8) | ch(0);
+            }
+        }
+    }
+
     pub fn blend(&mut self, x: i32, y: i32, c: u32, a: u8) {
         if a == 0 || x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 {
             return;
