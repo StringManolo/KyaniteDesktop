@@ -29,13 +29,13 @@ Options:
   --scale N           panel scale factor, 0.5 - 4.0
   --x11-socket PATH   connect to the X server through this unix socket
   --agent-socket PATH launch programs through the agent at this socket
-  --no-top, --no-bottom, --no-panel
+  --no-top, --no-bottom, --no-panel, --no-desktop-icons
   -V, --version       print version
   -h, --help          print this help
 
 Config file (key = value): ~/.config/kyanite/desktop.conf
   theme, scale, top, bottom, start_panel, start_terminal, terminal, openbox,
-  file_manager, auto_install, kpkg_packages,
+  file_manager, desktop_icons, desktop_dir, auto_install, kpkg_packages,
   x_wait, start_wm, agent_wm, x11_socket, agent_socket, wallpaper_system_dir, wallpaper_dir, wallpaper_url, wallpaper_remote_count,
   wallpaper_auto, wallpaper_interval, wallpaper_mode, wallpaper_random,\n  panel_override (default true: the bars are not managed by the window manager, which swallowed their clicks; false = managed),\n  log_dir (default: /run/kyanite/logs, <files>/run/logs and ~/logs; log file: desktop.log)";
 
@@ -86,6 +86,9 @@ pub struct Config {
     pub agent_socket: String,
     pub log_dir: String,
     pub panel_override: bool,
+    // Desktop icons
+    pub desktop_icons: bool,
+    pub desktop_dir: String, // empty: XDG desktop folder, else ~/Desktop
     // Wallpapers
     pub wallpaper_dir: String,
     pub wallpaper_system_dir: String,
@@ -146,6 +149,8 @@ impl Config {
             agent_socket: String::new(),
             log_dir: String::new(),
             panel_override: true,
+            desktop_icons: true,
+            desktop_dir: String::new(),
             wallpaper_dir: format!("{}/Pictures/Wallpapers", util::home()),
             wallpaper_system_dir: "/usr/share/kyanite-desktop/wallpapers".to_string(),
             wallpaper_url:
@@ -192,6 +197,8 @@ impl Config {
             "agent_socket" => self.agent_socket = util::expand_tilde(v),
             "log_dir" => self.log_dir = util::expand_tilde(v),
             "panel_override" => self.panel_override = parse_bool(v).unwrap_or(self.panel_override),
+            "desktop_icons" => self.desktop_icons = parse_bool(v).unwrap_or(self.desktop_icons),
+            "desktop_dir" => self.desktop_dir = util::expand_tilde(v),
             "wallpaper_system_dir" => self.wallpaper_system_dir = util::expand_tilde(v),
             "wallpaper_dir" => self.wallpaper_dir = util::expand_tilde(v),
             "wallpaper_url" => self.wallpaper_url = v.trim_end_matches('/').to_string(),
@@ -317,6 +324,7 @@ pub fn parse() -> Result<Cli, String> {
             "--no-top" => cfg.top = false,
             "--no-bottom" => cfg.bottom = false,
             "--no-panel" => cfg.start_panel = false,
+            "--no-desktop-icons" => cfg.desktop_icons = false,
             "-V" | "--version" => {
                 println!("kyanite-desktop {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);

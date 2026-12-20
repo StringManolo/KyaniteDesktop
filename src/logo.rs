@@ -4,6 +4,7 @@ use crate::draw::Canvas;
 
 static LOGO_PNG: &[u8] = include_bytes!("../assets/logo.png");
 
+#[derive(Clone)]
 pub struct Logo {
     pub w: usize,
     pub h: usize,
@@ -12,15 +13,26 @@ pub struct Logo {
 }
 
 impl Logo {
+    /// `rgb` must be premultiplied by `alpha`.
+    pub fn new(w: usize, h: usize, rgb: Vec<u32>, alpha: Vec<u8>) -> Logo {
+        Logo { w, h, rgb, alpha }
+    }
+
     pub fn blit(&self, cv: &mut Canvas, x: i32, y: i32) {
         cv.blit_premul(x, y, self.w, self.h, &self.rgb, &self.alpha);
     }
 }
 
-/// Decode the PNG and scale it down to `height` pixels (aspect ratio kept,
-/// area average on premultiplied colours, so the edges stay clean).
+/// The embedded Kyanite logo, `height` pixels tall.
 pub fn load(height: usize) -> Option<Logo> {
-    let mut dec = png::Decoder::new(LOGO_PNG);
+    from_png(LOGO_PNG, height)
+}
+
+/// Decode a PNG and scale it to `height` pixels (aspect ratio kept, area
+/// average on premultiplied colours, so the edges stay clean). Also used for
+/// the application icons.
+pub fn from_png(bytes: &[u8], height: usize) -> Option<Logo> {
+    let mut dec = png::Decoder::new(bytes);
     dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut rd = dec.read_info().ok()?;
     let mut buf = vec![0u8; rd.output_buffer_size()];

@@ -9,11 +9,27 @@ use std::process::{Command, Stdio};
 
 use crate::util;
 
+#[derive(Clone)]
 pub struct App {
     pub name: String,
     pub exec: Vec<String>,
     pub terminal: bool,
     pub cats: Vec<String>,
+    /// `Icon=` value: an icon name or an absolute path (may be empty).
+    pub icon: String,
+    /// Path of the .desktop file this entry was read from.
+    pub file: String,
+}
+
+impl App {
+    /// The command line to run: inside the terminal when `Terminal=true`.
+    pub fn command(&self, terminal: &str) -> Vec<String> {
+        if self.terminal {
+            in_terminal(terminal, &self.exec)
+        } else {
+            self.exec.clone()
+        }
+    }
 }
 
 /// Menu groups: label and the freedesktop categories that map to it.
@@ -77,11 +93,12 @@ fn clean_exec(s: &str) -> Vec<String> {
     out
 }
 
-fn parse(path: &Path) -> Option<App> {
+pub fn parse(path: &Path) -> Option<App> {
     let s = fs::read_to_string(path).ok()?;
     let mut in_entry = false;
     let mut name: Option<String> = None;
     let mut exec: Option<String> = None;
+    let mut icon = String::new();
     let mut terminal = false;
     let mut hidden = false;
     let mut typ = "Application".to_string();
@@ -107,6 +124,7 @@ fn parse(path: &Path) -> Option<App> {
                     }
                 }
                 "Exec" => exec = Some(v.to_string()),
+                "Icon" => icon = v.to_string(),
                 "Terminal" => terminal = v == "true",
                 "NoDisplay" | "Hidden" => {
                     if v == "true" {
@@ -137,6 +155,8 @@ fn parse(path: &Path) -> Option<App> {
         exec,
         terminal,
         cats,
+        icon,
+        file: path.to_string_lossy().into_owned(),
     })
 }
 

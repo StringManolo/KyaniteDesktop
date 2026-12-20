@@ -21,6 +21,9 @@ pub enum Act {
     Run(Vec<String>, Option<String>), // argv, working directory
     Ctl(String),                      // command for this desktop's own control socket
     Task(TaskAct),
+    AddToDesktop(String),  // .desktop file to copy to the desktop folder
+    DeskRemove(String),    // shortcut on the desktop to delete
+    DeskRefresh,
 }
 
 #[derive(Clone)]
@@ -29,6 +32,8 @@ pub struct MItem {
     pub act: Act,
     pub sub: Vec<MItem>,
     pub sep: bool,
+    /// Right-click menu of this item (empty: none).
+    pub ctx: Vec<MItem>,
 }
 
 impl MItem {
@@ -38,6 +43,7 @@ impl MItem {
             act,
             sub: Vec::new(),
             sep: false,
+            ctx: Vec::new(),
         }
     }
     pub fn sub(label: &str, sub: Vec<MItem>) -> MItem {
@@ -46,6 +52,7 @@ impl MItem {
             act: Act::None,
             sub,
             sep: false,
+            ctx: Vec::new(),
         }
     }
     pub fn sep() -> MItem {
@@ -54,7 +61,12 @@ impl MItem {
             act: Act::None,
             sub: Vec::new(),
             sep: true,
+            ctx: Vec::new(),
         }
+    }
+    pub fn with_ctx(mut self, ctx: Vec<MItem>) -> MItem {
+        self.ctx = ctx;
+        self
     }
 }
 
@@ -96,12 +108,15 @@ pub fn applications(cfg: &Config) -> Vec<MItem> {
         let subs: Vec<MItem> = g
             .iter()
             .map(|a| {
-                let argv = if a.terminal {
-                    apps::in_terminal(&cfg.terminal, &a.exec)
+                let it = MItem::item(&a.name, Act::Run(a.command(&cfg.terminal), None));
+                if cfg.desktop_icons {
+                    it.with_ctx(vec![MItem::item(
+                        "Add to desktop",
+                        Act::AddToDesktop(a.file.clone()),
+                    )])
                 } else {
-                    a.exec.clone()
-                };
-                MItem::item(&a.name, Act::Run(argv, None))
+                    it
+                }
             })
             .collect();
         items.push(MItem::sub(label, subs));
@@ -109,19 +124,23 @@ pub fn applications(cfg: &Config) -> Vec<MItem> {
     items
 }
 
-/// Open a folder: with the configured file manager, or a terminal in it.
-fn open_dir(cfg: &Config, label: &str, path: &str) -> MItem {
+/// Command that opens a folder: the configured file manager, or a terminal in
+/// the folder. Returns the argv and the working directory.
+pub fn open_dir_cmd(cfg: &Config, path: &str) -> (Vec<String>, Option<String>) {
     let fm = util::split_args(&cfg.file_manager);
     if fm.is_empty() {
-        MItem::item(
-            label,
-            Act::Run(util::split_args(&cfg.terminal), Some(path.to_string())),
-        )
+        (util::split_args(&cfg.terminal), Some(path.to_string()))
     } else {
         let mut argv = fm;
         argv.push(path.to_string());
-        MItem::item(label, Act::Run(argv, None))
+        (argv, None)
     }
+}
+
+/// Open a folder: with the configured file manager, or a terminal in it.
+fn open_dir(cfg: &Config, label: &str, path: &str) -> MItem {
+    let (argv, cwd) = open_dir_cmd(cfg, path);
+    MItem::item(label, Act::Run(argv, cwd))
 }
 
 pub fn places(cfg: &Config) -> Vec<MItem> {
@@ -139,22 +158,23 @@ pub fn places(cfg: &Config) -> Vec<MItem> {
     items
 }
 
+pub fn wallpaper_menu() -> Vec<MItem> {
+    vec![
+        ctl("Next", &["next"]),
+        ctl("Previous", &["prev"]),
+        MItem::sep(),
+        ctl("Slideshow: on", &["auto", "on"]),
+        ctl("Slideshow: off", &["auto", "off"]),
+        MItem::sep(),
+        ctl("Mode: blur", &["mode", "blur"]),
+        ctl("Mode: fill", &["mode", "fill"]),
+        ctl("Mode: fit", &["mode", "fit"]),
+    ]
+}
+
 pub fn system() -> Vec<MItem> {
     vec![
-        MItem::sub(
-            "Wallpaper",
-            vec![
-                ctl("Next", &["next"]),
-                ctl("Previous", &["prev"]),
-                MItem::sep(),
-                ctl("Slideshow: on", &["auto", "on"]),
-                ctl("Slideshow: off", &["auto", "off"]),
-                MItem::sep(),
-                ctl("Mode: blur", &["mode", "blur"]),
-                ctl("Mode: fill", &["mode", "fill"]),
-                ctl("Mode: fit", &["mode", "fit"]),
-            ],
-        ),
+        MItem::sub("Wallpaper", wallpaper_menu()),
         MItem::sep(),
         ctl("Reload desktop", &["reload"]),
         ctl("Quit desktop", &["stop"]),

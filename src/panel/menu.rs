@@ -98,7 +98,7 @@ impl Panel {
         self.close_levels(0);
     }
 
-    fn popup_open(&mut self, items: Vec<MItem>, level: usize, x: i32, y: i32, place: Place) {
+    pub(super) fn popup_open(&mut self, items: Vec<MItem>, level: usize, x: i32, y: i32, place: Place) {
         self.close_levels(level);
         if items.is_empty() {
             return;
@@ -281,6 +281,10 @@ impl Panel {
             self.menu_button(l, y, button);
             return;
         }
+        if self.is_desk(win) {
+            self.desk_press(x, y, button);
+            return;
+        }
         self.bar_press(win, x, button);
     }
 
@@ -309,11 +313,25 @@ impl Panel {
                 }
                 PopHit::Nothing => {}
             },
+            // Right click on an entry that has its own menu (Add to desktop, ...).
+            3 => {
+                if let PopHit::Item(i) = self.menus[l].hit(y) {
+                    let ctx = self.menus[l].items[i].ctx.clone();
+                    if !ctx.is_empty() {
+                        let ry = self.menus[l].row_y(i).unwrap_or(0);
+                        let (px, py, pw) =
+                            (self.menus[l].x, self.menus[l].y, self.menus[l].w as i32);
+                        self.popup_open(ctx, l + 1, px + pw, py + ry, Place::Right { left_x: px });
+                        self.menus[l].sub_row = Some(i);
+                        self.redraw_menus();
+                    }
+                }
+            }
             _ => {}
         }
     }
 
-    fn cycle_desktop(&mut self, prev: bool) {
+    pub(super) fn cycle_desktop(&mut self, prev: bool) {
         let n = self.n_desk.max(1);
         let to = if prev {
             (self.cur_desk + n - 1) % n
@@ -393,6 +411,9 @@ impl Panel {
             Act::None => {}
             Act::Run(argv, cwd) => apps::spawn(&argv, cwd.as_deref()),
             Act::Ctl(line) => crate::ctl::send(&line),
+            Act::AddToDesktop(src) => self.desk_add_shortcut(&src),
+            Act::DeskRemove(path) => self.desk_remove(&path),
+            Act::DeskRefresh => self.desk_rescan(),
             Act::Task(t) => match t {
                 // EWMH client messages to the root window (source = pager).
                 TaskAct::Activate(id) => {

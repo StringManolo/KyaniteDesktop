@@ -23,9 +23,10 @@ use crate::draw::{Canvas, Text};
 use crate::theme::Theme;
 use crate::xfmt::{self, Fmt};
 
+mod desktop;
 mod menu;
 
-const FONT: &[u8] = include_bytes!("../assets/font.ttf");
+pub(crate) const FONT: &[u8] = include_bytes!("../assets/font.ttf");
 const ALL_DESKTOPS: u32 = 0xFFFF_FFFF;
 
 x11rb::atom_manager! {
@@ -34,6 +35,8 @@ x11rb::atom_manager! {
         WM_CHANGE_STATE,
         KYANITE_PANEL,
         KYANITE_PANEL_TICK,
+        KYANITE_DESK_CHANGED,
+        _XROOTPMAP_ID,
         _NET_CLIENT_LIST,
         _NET_CLIENT_LIST_STACKING,
         _NET_ACTIVE_WINDOW,
@@ -518,6 +521,11 @@ struct Panel {
     esc: u8,
     showing: bool,
     logo: Option<crate::logo::Logo>,
+    // Desktop icons (see desktop.rs)
+    desk: Option<crate::desk::Desk>,
+    dirty_desk: bool,
+    root_pm: u32,
+    pm_size: (u16, u16),
 }
 
 impl Panel {
@@ -655,6 +663,12 @@ impl Panel {
             {
                 self.raise_ui();
             }
+            if atom == a_list || atom == self.atoms._NET_CLIENT_LIST_STACKING {
+                self.desk_lower();
+            }
+            if atom == self.atoms._XROOTPMAP_ID {
+                self.desk_wallpaper_changed();
+            }
             if atom == a_list {
                 self.refresh_tasks();
                 self.dirty_bottom = true;
@@ -707,23 +721,34 @@ impl Panel {
     fn on_event(&mut self, ev: Event) {
         match ev {
             Event::Expose(e) => {
-                if e.count == 0 {
+                if self.is_desk(e.window) {
+                    self.desk_expose(e.x as i32, e.y as i32, e.width as i32, e.height as i32);
+                } else if e.count == 0 {
                     self.expose(e.window);
                 }
             }
             Event::MotionNotify(e) => {
-                if !self.menu_motion(e.event, e.event_y as i32) {
+                if self.is_desk(e.event) {
+                    self.desk_motion(e.event_x as i32, e.event_y as i32);
+                } else if !self.menu_motion(e.event, e.event_y as i32) {
                     let k = self.kind_at(e.event, e.event_x as i32);
                     self.set_hover(e.event, k);
                 }
             }
             Event::LeaveNotify(e) => {
-                if !self.menu_leave(e.event) {
+                if self.is_desk(e.event) {
+                    self.desk_leave();
+                } else if !self.menu_leave(e.event) {
                     self.set_hover(e.event, None);
                 }
             }
             Event::ButtonPress(e) => {
                 self.on_press(e.event, e.event_x as i32, e.event_y as i32, e.detail);
+            }
+            Event::ButtonRelease(e) => {
+                if self.is_desk(e.event) {
+                    self.desk_release(e.event_x as i32, e.event_y as i32, e.detail);
+                }
             }
             Event::KeyPress(e) => {
                 if self.catcher != 0 && e.detail == self.esc {
@@ -740,6 +765,10 @@ impl Panel {
                 // The once-a-minute tick: a safety net that keeps unmanaged bars on top.
                 if e.type_ == self.atoms.KYANITE_PANEL_TICK && self.unmanaged {
                     self.raise_ui();
+                }
+                // Something changed in the desktop folder.
+                if e.type_ == self.atoms.KYANITE_DESK_CHANGED {
+                    self.desk_rescan();
                 }
             }
             _ => {}
@@ -759,6 +788,7 @@ impl Panel {
         for m in &self.menus {
             let _ = self.conn.configure_window(m.win, &aux);
         }
+        self.desk_lower();
         let _ = self.conn.flush();
     }
 
@@ -786,6 +816,7 @@ impl Panel {
         }
         self.dirty_top = true;
         self.dirty_bottom = true;
+        self.desk_resize();
     }
 
     fn redraw_top(&mut self) {
@@ -840,6 +871,10 @@ impl Panel {
         if self.dirty_bottom {
             self.dirty_bottom = false;
             self.redraw_bottom();
+        }
+        if self.dirty_desk {
+            self.dirty_desk = false;
+            self.desk_redraw_all();
         }
     }
 }
@@ -959,6 +994,32 @@ pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
         });
     }
 
+    // Look for changes in the desktop folder every 2 seconds (cheap: one stat).
+    if cfg.desktop_icons {
+        let conn2 = Arc::clone(&conn);
+        let atom = atoms.KYANITE_DESK_CHANGED;
+        let dir = desktop::desk_dir(cfg);
+        std::thread::spawn(move || {
+            let stamp = |d: &str| std::fs::metadata(d).and_then(|m| m.modified()).ok();
+            let mut last = stamp(&dir);
+            loop {
+                std::thread::sleep(Duration::from_secs(2));
+                let now = stamp(&dir);
+                if now != last {
+                    last = now;
+                    let ev = ClientMessageEvent::new(32, tick_win, atom, [0u32; 5]);
+                    if conn2
+                        .send_event(false, tick_win, EventMask::NO_EVENT, ev)
+                        .is_err()
+                        || conn2.flush().is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        });
+    }
+
     // The logo is as tall as the bar minus a small margin.
     let logo_h = (bar_h as i32 - 2 * (4.0 * scale).round() as i32).max(8) as usize;
     let mut panel = Panel {
@@ -991,10 +1052,15 @@ pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
         dirty_top: true,
         dirty_bottom: true,
         dirty_geom: false,
+        desk: None,
+        dirty_desk: false,
+        root_pm: 0,
+        pm_size: (0, 0),
     };
     panel.refresh_desktops();
     panel.refresh_tasks();
     panel.refresh_active();
+    panel.desk_init();
     panel.update();
     klog!(
         "[Panel] started: screen {}x{}, bar height {}, bars {}",

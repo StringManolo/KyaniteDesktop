@@ -32,6 +32,16 @@ manager, wallpaper manager and panel. No shell, no ImageMagick, no
 * **Taskbar**: click = focus / minimise, middle click = close, right click = window menu
   (minimise/restore, maximise, move to desktop, close). Wheel over the bar switches desktop.
 * Escape or a click outside closes menus. No shell is used to launch anything.
+* **Desktop icons**: the files of your desktop folder (`XDG_DESKTOP_DIR`, else `~/Desktop`,
+  or `desktop_dir`) are shown over the wallpaper: `.desktop` launchers with their icon (PNG
+  from `Icon=`, otherwise a coloured tile with the first letter), folders and files.
+  Double click opens, drag moves an icon (positions are saved in
+  `~/.config/kyanite/desktop-icons`), right click on an icon: Open / Remove from desktop
+  (only deletes the shortcut), right click on the empty desktop: terminal here, refresh,
+  wallpaper. **Right click an application in the *Applications* menu -> *Add to desktop***
+  copies its `.desktop` file to the desktop folder. The icon layer is a full-screen unmanaged
+  window below everything else, so Openbox's own root menu is replaced by ours; turn it
+  off with `desktop_icons = false` or `--no-desktop-icons`. SVG icons are not supported yet.
 
 ## Platforms (CI builds all of them)
 

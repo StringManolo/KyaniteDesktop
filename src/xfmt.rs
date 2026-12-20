@@ -52,6 +52,21 @@ pub fn upload(
     buf: &[u32],
     fmt: Fmt,
 ) {
+    upload_at(conn, drawable, gc, 0, 0, w, h, buf, fmt);
+}
+
+/// Like `upload`, but the image lands at (x, y) of the drawable.
+pub fn upload_at(
+    conn: &RustConnection,
+    drawable: u32,
+    gc: u32,
+    x: i16,
+    y0: i16,
+    w: usize,
+    h: usize,
+    buf: &[u32],
+    fmt: Fmt,
+) {
     if w == 0 || h == 0 || buf.len() < w * h {
         return;
     }
@@ -74,8 +89,8 @@ pub fn upload(
             gc,
             w as u16,
             n as u16,
-            0,
-            y as i16,
+            x,
+            y0.saturating_add(y as i16),
             0,
             fmt.depth,
             &data,
