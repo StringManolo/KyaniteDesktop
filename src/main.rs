@@ -31,6 +31,7 @@ mod pinned;
 mod panel;
 mod popup;
 mod session;
+mod store;
 mod textedit;
 mod theme;
 mod util;

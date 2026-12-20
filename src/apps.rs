@@ -182,6 +182,21 @@ pub fn load() -> Vec<App> {
     apps
 }
 
+/// Path of the .desktop file called `name` (e.g. "SciTE.desktop") in the
+/// application folders, if it exists and is a visible application.
+pub fn find_desktop(name: &str) -> Option<String> {
+    if name.is_empty() || name.contains('/') {
+        return None;
+    }
+    for dir in app_dirs() {
+        let p = Path::new(&dir).join(name);
+        if p.is_file() {
+            return parse(&p).map(|_| p.to_string_lossy().into_owned());
+        }
+    }
+    None
+}
+
 /// `xterm -e prog args...`
 fn in_path(prog: &str) -> bool {
     let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin:/bin".to_string());
@@ -234,6 +249,40 @@ pub fn spawn(argv: &[String], cwd: Option<&str>) {
         return;
     }
     spawn_local(argv, cwd);
+}
+
+/// Run a program to completion and return its exit code (installs of the
+/// store). Its output is appended to the store log, never shown.
+pub fn run_wait(argv: &[String], cwd: Option<&str>) -> Result<i32, String> {
+    use std::io::Write;
+    if argv.is_empty() {
+        return Err("empty command".to_string());
+    }
+    let mut cmd = Command::new(&argv[0]);
+    cmd.args(&argv[1..])
+        .env("DEBIAN_FRONTEND", "noninteractive")
+        .stdin(Stdio::null());
+    if let Some(d) = cwd {
+        cmd.current_dir(d);
+    }
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(util::log_path("store"))
+        .ok();
+    match log.and_then(|f| f.try_clone().ok().map(|g| (f, g))) {
+        Some((mut f, g)) => {
+            let _ = writeln!(f, "$ {}", argv.join(" "));
+            cmd.stdout(f).stderr(g);
+        }
+        None => {
+            cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        }
+    }
+    let st = cmd
+        .status()
+        .map_err(|e| format!("cannot run {}: {}", argv[0], e))?;
+    Ok(st.code().unwrap_or(-1))
 }
 
 /// Run a program detached (own process group), reaping it in a thread.

@@ -1,0 +1,362 @@
+//! The Kyanite Store window: a normal managed top-level window of the panel
+//! process (like the file manager). Installs run in background threads
+//! (`store/installer.rs`) that wake the panel with a client message whenever
+//! something changes, so the window only redraws when it has to.
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use x11rb::connection::Connection;
+use x11rb::protocol::xproto::*;
+use x11rb::wrapper::ConnectionExt as _;
+
+use super::Panel;
+use crate::apps;
+use crate::store::catalog::ENTRIES;
+use crate::store::installer::{self, State};
+use crate::store::{Hit, Store};
+use crate::textedit as te;
+use crate::xfmt;
+
+/// Milliseconds per animation frame of the spinner.
+const FRAME_MS: u64 = 80;
+
+impl Panel {
+    pub(super) fn is_store(&self, win: u32) -> bool {
+        self.store.as_ref().map_or(false, |s| s.win == win)
+    }
+
+    fn store_set_title(&self) {
+        if let Some(s) = self.store.as_ref() {
+            let title = "Kyanite Store";
+            let _ = self.conn.change_property8(
+                PropMode::REPLACE,
+                s.win,
+                AtomEnum::WM_NAME,
+                AtomEnum::STRING,
+                title.as_bytes(),
+            );
+            let _ = self.conn.change_property8(
+                PropMode::REPLACE,
+                s.win,
+                self.atoms._NET_WM_NAME,
+                self.atoms.UTF8_STRING,
+                title.as_bytes(),
+            );
+        }
+    }
+
+    /// Open the store (or bring it to the front when it is open).
+    pub(super) fn store_open(&mut self) {
+        if let Some(win) = self.store.as_ref().map(|s| s.win) {
+            if let Some(s) = self.store.as_mut() {
+                s.rescan();
+            }
+            self.store_redraw();
+            self.send_root_msg(win, self.atoms._NET_ACTIVE_WINDOW, [2, 0, 0, 0, 0]);
+            return;
+        }
+        let win = match self.conn.generate_id() {
+            Ok(v) => v,
+            Err(_) => return,
+        };
+        let gc = match self.conn.generate_id() {
+            Ok(v) => v,
+            Err(_) => return,
+        };
+        let max_w = self.sw as i32;
+        let max_h = self.sh as i32 - 2 * self.bar_h as i32;
+        let w = ((780.0 * self.scale).round() as i32).min(max_w).max(200);
+        let h = ((520.0 * self.scale).round() as i32).min(max_h).max(160);
+        let aux = CreateWindowAux::new()
+            .background_pixel(self.theme.menu_bg)
+            .event_mask(super::files::files_event_mask());
+        let _ = self.conn.create_window(
+            0,
+            win,
+            self.root,
+            0,
+            0,
+            w as u16,
+            h as u16,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &aux,
+        );
+        let _ = self.conn.change_property8(
+            PropMode::REPLACE,
+            win,
+            AtomEnum::WM_CLASS,
+            AtomEnum::STRING,
+            b"kyanite-store\0Kyanite-Store\0",
+        );
+        let _ = self.conn.change_property32(
+            PropMode::REPLACE,
+            win,
+            self.atoms.WM_PROTOCOLS,
+            AtomEnum::ATOM,
+            &[self.atoms.WM_DELETE_WINDOW],
+        );
+        let _ = self.conn.create_gc(gc, win, &CreateGCAux::new());
+        self.store = Some(Store::new(win, gc, self.scale, w, h, self.cfg.desktop_icons));
+        self.store_note_running();
+        self.store_set_title();
+        let _ = self.conn.map_window(win);
+        let _ = self.conn.flush();
+        self.store_redraw();
+        self.store_ensure_ticker();
+    }
+
+    /// Remember which installs are running, so the end of one is noticed.
+    fn store_note_running(&mut self) {
+        let snap = installer::snapshot(&self.store_jobs);
+        if let Some(s) = self.store.as_mut() {
+            s.was_running = snap
+                .iter()
+                .filter(|(_, st)| matches!(st, State::Running { .. }))
+                .map(|(id, _)| *id)
+                .collect();
+        }
+    }
+
+    pub(super) fn store_redraw(&mut self) {
+        let jobs = installer::snapshot(&self.store_jobs);
+        if let Some(mut s) = self.store.take() {
+            s.render(&self.theme, &mut self.text, &jobs);
+            xfmt::upload(
+                &self.conn,
+                s.win,
+                s.gc,
+                s.w as usize,
+                s.h as usize,
+                &s.cv.buf,
+                self.fmt,
+            );
+            self.store = Some(s);
+        }
+    }
+
+    /// An install changed (or the spinner must turn): see `store_notifier`.
+    pub(super) fn store_changed(&mut self) {
+        let snap = installer::snapshot(&self.store_jobs);
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let mut finished = false;
+        if let Some(s) = self.store.as_mut() {
+            let running: HashSet<&'static str> = snap
+                .iter()
+                .filter(|(_, st)| matches!(st, State::Running { .. }))
+                .map(|(id, _)| *id)
+                .collect();
+            finished = s.was_running.iter().any(|id| !running.contains(id));
+            s.was_running = running;
+            s.frame = ((now_ms / FRAME_MS) % 12) as u32;
+            if finished {
+                s.rescan();
+            }
+        }
+        if finished {
+            // a new launcher may have appeared: the Applications menu reads the folders every time it opens
+            klog!("[Store] an install finished");
+        }
+        self.store_redraw();
+    }
+
+    /// Sends the events that keep the spinner turning while something installs.
+    fn store_ensure_ticker(&mut self) {
+        if !installer::any_running(&self.store_jobs) || self.store_tick.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let conn = Arc::clone(&self.conn);
+        let (win, atom) = (self.tick_win, self.atoms.KYANITE_STORE_CHANGED);
+        let jobs = Arc::clone(&self.store_jobs);
+        let flag = Arc::clone(&self.store_tick);
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(FRAME_MS));
+            let ev = ClientMessageEvent::new(32, win, atom, [0u32; 5]);
+            if conn.send_event(false, win, EventMask::NO_EVENT, ev).is_err() || conn.flush().is_err() {
+                flag.store(false, Ordering::SeqCst);
+                break;
+            }
+            if !installer::any_running(&jobs) {
+                flag.store(false, Ordering::SeqCst);
+                // an install may have started right now: keep going if nobody else took over
+                if installer::any_running(&jobs) && !flag.swap(true, Ordering::SeqCst) {
+                    continue;
+                }
+                break;
+            }
+        });
+    }
+
+    fn store_notifier(&self) -> installer::Notify {
+        let conn = Arc::clone(&self.conn);
+        let (win, atom) = (self.tick_win, self.atoms.KYANITE_STORE_CHANGED);
+        Arc::new(move || {
+            let ev = ClientMessageEvent::new(32, win, atom, [0u32; 5]);
+            let _ = conn.send_event(false, win, EventMask::NO_EVENT, ev);
+            let _ = conn.flush();
+        })
+    }
+
+    fn store_install(&mut self, ei: usize) {
+        let backend = match self.store.as_ref().and_then(|s| s.backend) {
+            Some(b) => b,
+            None => return,
+        };
+        let entry = match ENTRIES.get(ei) {
+            Some(e) => e,
+            None => return,
+        };
+        if entry.available(Some(backend)).is_err() {
+            return;
+        }
+        let notify = self.store_notifier();
+        installer::start(entry, backend, &self.store_jobs, notify);
+        self.store_note_running();
+        self.store_ensure_ticker();
+        self.store_redraw();
+    }
+
+    fn store_open_app(&mut self, ei: usize) {
+        let path = match self.store.as_ref().and_then(|s| s.status.get(ei)).and_then(|s| s.desktop.clone()) {
+            Some(p) => p,
+            None => return,
+        };
+        match apps::parse(Path::new(&path)) {
+            Some(app) => apps::spawn(&app.command(&self.cfg.terminal), None),
+            None => klog!("[Store] cannot read {}", path),
+        }
+    }
+
+    // --------------------------------------------------------
+    // Window events
+    // --------------------------------------------------------
+
+    pub(super) fn store_closed(&mut self) {
+        if let Some(s) = self.store.take() {
+            let _ = self.conn.free_gc(s.gc);
+            let _ = self.conn.flush();
+        }
+    }
+
+    pub(super) fn store_delete_request(&mut self) {
+        if let Some(win) = self.store.as_ref().map(|s| s.win) {
+            let _ = self.conn.destroy_window(win);
+            let _ = self.conn.flush();
+            self.store_closed();
+        }
+    }
+
+    pub(super) fn store_configure(&mut self, w: i32, h: i32) {
+        let same = self.store.as_ref().map_or(true, |s| s.w == w && s.h == h);
+        if same {
+            return;
+        }
+        if let Some(s) = self.store.as_mut() {
+            s.resize(w, h);
+        }
+        self.store_redraw();
+    }
+
+    /// Window got the focus: apps may have been installed from a terminal.
+    pub(super) fn store_focus(&mut self) {
+        if let Some(s) = self.store.as_mut() {
+            s.rescan();
+        }
+        self.store_redraw();
+    }
+
+    pub(super) fn store_motion(&mut self, x: i32, y: i32) {
+        let changed = match self.store.as_mut() {
+            Some(s) => {
+                let h = s.hit_at(x, y);
+                let c = h != s.hover;
+                s.hover = h;
+                c
+            }
+            None => false,
+        };
+        if changed {
+            self.store_redraw();
+        }
+    }
+
+    pub(super) fn store_leave(&mut self) {
+        let changed = match self.store.as_mut() {
+            Some(s) => {
+                let c = s.hover.is_some();
+                s.hover = None;
+                c
+            }
+            None => false,
+        };
+        if changed {
+            self.store_redraw();
+        }
+    }
+
+    pub(super) fn store_press(&mut self, x: i32, y: i32, button: u8) {
+        match button {
+            1 => {
+                let hit = self.store.as_ref().and_then(|s| s.hit_at(x, y));
+                match hit {
+                    Some(Hit::Tab(i)) => {
+                        if let Some(s) = self.store.as_mut() {
+                            s.select_tab(i);
+                        }
+                        self.store_redraw();
+                    }
+                    Some(Hit::Install(ei)) => self.store_install(ei),
+                    Some(Hit::Open(ei)) => self.store_open_app(ei),
+                    Some(Hit::Desktop(ei)) => {
+                        let path = self
+                            .store
+                            .as_ref()
+                            .and_then(|s| s.status.get(ei))
+                            .and_then(|s| s.desktop.clone());
+                        if let Some(p) = path {
+                            self.desk_add_shortcut(&p);
+                        }
+                    }
+                    None => {}
+                }
+            }
+            4 | 5 => {
+                if let Some(s) = self.store.as_mut() {
+                    let d = s.page();
+                    s.scroll_by(if button == 4 { -d } else { d });
+                }
+                self.store_redraw();
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn store_key(&mut self, kc: u8, state: u16) {
+        let sym = self.keysym(kc, state);
+        match sym {
+            te::KS_ESCAPE => self.store_delete_request(),
+            te::KS_F5 => {
+                if let Some(s) = self.store.as_mut() {
+                    s.rescan();
+                }
+                self.store_redraw();
+            }
+            te::KS_UP | te::KS_DOWN => {
+                if let Some(s) = self.store.as_mut() {
+                    let d = s.page() / 2;
+                    s.scroll_by(if sym == te::KS_UP { -d } else { d });
+                }
+                self.store_redraw();
+            }
+            _ => {}
+        }
+    }
+}

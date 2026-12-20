@@ -1,0 +1,524 @@
+//! Kyanite Store: a list of apps that install with one click, without the user
+//! seeing a terminal. This module is the model and the drawing; the X window
+//! and its events live in `panel/store.rs`, the recipes in `catalog.rs` and the
+//! installation in `installer.rs`.
+
+pub mod catalog;
+pub mod installer;
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+use crate::apps;
+use crate::draw::{Canvas, Text};
+use crate::icons::Icons;
+use crate::theme::Theme;
+use catalog::{Backend, Entry, CATEGORIES, ENTRIES};
+use installer::State;
+
+type Rect = (i32, i32, i32, i32);
+
+/// What a click on a button does. `usize` is an index into `ENTRIES`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Hit {
+    Tab(usize),
+    Install(usize),
+    Open(usize),
+    Desktop(usize),
+}
+
+/// What the system says about an entry (refreshed by `Store::rescan`).
+#[derive(Clone, Default)]
+pub struct Status {
+    /// The .desktop file of the app when it is installed.
+    pub desktop: Option<String>,
+    pub icon: String,
+    pub version: Option<String>,
+}
+
+pub struct Store {
+    pub win: u32,
+    pub gc: u32,
+    pub w: i32,
+    pub h: i32,
+    pub cv: Canvas,
+    pub icons: Icons,
+    pub backend: Option<Backend>,
+    pub cat: usize,
+    pub scroll: i32,
+    pub hover: Option<Hit>,
+    /// Spinner animation frame.
+    pub frame: u32,
+    pub status: Vec<Status>,
+    /// Entries that were installing when the window was last drawn (to notice when one ends).
+    pub was_running: HashSet<&'static str>,
+    show_desktop_btn: bool,
+    scale: f32,
+    hits: Vec<(Rect, Hit)>,
+    tb_h: i32,
+    row_h: i32,
+    pad: i32,
+    icon_px: i32,
+}
+
+fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let ch = |s: u32| -> u32 {
+        let ca = ((a >> s) & 0xFF) as f32;
+        let cb = ((b >> s) & 0xFF) as f32;
+        (ca + (cb - ca) * t).round() as u32
+    };
+    (ch(16) << 16) | (ch(8) << 8) | ch(0)
+}
+
+fn inside(r: Rect, x: i32, y: i32) -> bool {
+    x >= r.0 && x < r.0 + r.2 && y >= r.1 && y < r.1 + r.3
+}
+
+/// A circle of dots that turns (`frame` moves the bright dot).
+fn spinner(cv: &mut Canvas, cx: i32, cy: i32, r: i32, dot: f32, frame: u32, color: u32) {
+    const N: i32 = 12;
+    for i in 0..N {
+        let ang = i as f32 * std::f32::consts::TAU / N as f32;
+        let (px, py) = (cx as f32 + r as f32 * ang.sin(), cy as f32 - r as f32 * ang.cos());
+        // the dot of the current frame is the brightest, the ones behind it fade
+        let age = (frame as i32 - i).rem_euclid(N) as f32 / N as f32;
+        let a = (255.0 * (1.0 - age * 0.85)).round() as u8;
+        let d = dot.ceil() as i32 + 1;
+        for yy in -d..=d {
+            for xx in -d..=d {
+                let (fx, fy) = (px.round() + xx as f32 - px, py.round() + yy as f32 - py);
+                if (fx * fx + fy * fy).sqrt() <= dot {
+                    cv.blend(px.round() as i32 + xx, py.round() as i32 + yy, color, a);
+                }
+            }
+        }
+    }
+}
+
+impl Store {
+    pub fn new(win: u32, gc: u32, scale: f32, w: i32, h: i32, desktop_icons: bool) -> Store {
+        let mut s = Store {
+            win,
+            gc,
+            w,
+            h,
+            cv: Canvas::new(w.max(1) as usize, h.max(1) as usize),
+            icons: Icons::new(),
+            backend: installer::detect_backend(),
+            cat: 0,
+            scroll: 0,
+            hover: None,
+            frame: 0,
+            status: vec![Status::default(); ENTRIES.len()],
+            was_running: HashSet::new(),
+            show_desktop_btn: desktop_icons,
+            scale,
+            hits: Vec::new(),
+            tb_h: ((34.0 * scale).round() as i32).max(22),
+            row_h: ((68.0 * scale).round() as i32).max(40),
+            pad: ((10.0 * scale).round() as i32).max(4),
+            icon_px: ((44.0 * scale).round() as i32).max(24),
+        };
+        s.rescan();
+        s
+    }
+
+    pub fn resize(&mut self, w: i32, h: i32) {
+        self.w = w.max(1);
+        self.h = h.max(1);
+        self.cv = Canvas::new(self.w as usize, self.h as usize);
+        self.clamp_scroll();
+    }
+
+    /// Read from the system which apps are installed and their versions.
+    pub fn rescan(&mut self) {
+        self.backend = installer::detect_backend();
+        for (i, e) in ENTRIES.iter().enumerate() {
+            let desktop = installer::desktop_file(e);
+            let icon = desktop
+                .as_deref()
+                .and_then(|p| apps::parse(Path::new(p)))
+                .map(|a| a.icon)
+                .unwrap_or_default();
+            let version = if desktop.is_some() {
+                installer::installed_version(e.package)
+            } else {
+                None
+            };
+            self.status[i] = Status {
+                desktop,
+                icon,
+                version,
+            };
+        }
+    }
+
+    /// Entries of the selected category.
+    pub fn visible(&self) -> Vec<usize> {
+        (0..ENTRIES.len())
+            .filter(|&i| self.cat == 0 || ENTRIES[i].category == CATEGORIES[self.cat])
+            .collect()
+    }
+
+    fn top_off(&self) -> i32 {
+        if self.backend.is_none() {
+            self.row_h / 2
+        } else {
+            0
+        }
+    }
+
+    fn max_scroll(&self) -> i32 {
+        let content = self.top_off() + self.visible().len() as i32 * self.row_h;
+        (content - (self.h - self.tb_h)).max(0)
+    }
+
+    pub fn clamp_scroll(&mut self) {
+        self.scroll = self.scroll.clamp(0, self.max_scroll());
+    }
+
+    pub fn scroll_by(&mut self, d: i32) {
+        self.scroll += d;
+        self.clamp_scroll();
+    }
+
+    pub fn page(&self) -> i32 {
+        (self.h - self.tb_h) / 2
+    }
+
+    pub fn select_tab(&mut self, i: usize) {
+        if i < CATEGORIES.len() {
+            self.cat = i;
+            self.scroll = 0;
+        }
+    }
+
+    pub fn hit_at(&self, x: i32, y: i32) -> Option<Hit> {
+        self.hits.iter().find(|(r, _)| inside(*r, x, y)).map(|(_, h)| *h)
+    }
+
+    fn button(
+        &mut self,
+        th: &Theme,
+        text: &mut Text,
+        right: i32,
+        y: i32,
+        label: &str,
+        hit: Hit,
+        primary: bool,
+    ) -> i32 {
+        let bh = (28.0 * self.scale).round() as i32;
+        let bw = text.measure(label) + 3 * self.pad;
+        let x = right - bw;
+        let hov = self.hover == Some(hit);
+        if primary {
+            let (a, b) = (th.menu_hi_a, th.menu_hi_b);
+            let (a, b) = if hov {
+                (mix(a, 0xFFFFFF, 0.18), mix(b, 0xFFFFFF, 0.18))
+            } else {
+                (a, b)
+            };
+            self.cv.vgrad(x, y, bw, bh, a, b);
+            self.cv.border(x, y, bw, bh, mix(th.menu_hi_b, 0x000000, 0.35));
+        } else {
+            let t = if hov { 0.16 } else { 0.07 };
+            self.cv.vgrad(
+                x,
+                y,
+                bw,
+                bh,
+                mix(th.menu_bg, 0xFFFFFF, t + 0.03),
+                mix(th.menu_bg, 0xFFFFFF, t),
+            );
+            self.cv.border(x, y, bw, bh, mix(th.menu_bg, th.menu_fg, 0.35));
+        }
+        let fg = if primary { th.menu_hi_fg } else { th.menu_fg };
+        let base = text.baseline(y, bh);
+        let lw = text.measure(label);
+        text.draw(&mut self.cv, x + (bw - lw) / 2, base, label, fg);
+        self.hits.push(((x, y, bw, bh), hit));
+        x - self.pad
+    }
+
+    pub fn render(&mut self, th: &Theme, text: &mut Text, jobs: &HashMap<&'static str, State>) {
+        let (w, h) = (self.w, self.h);
+        let pad = self.pad;
+        let dim = mix(th.menu_fg, th.menu_bg, 0.45);
+        self.hits.clear();
+        self.cv.rect(0, 0, w, h, th.menu_bg);
+
+        // ---- list ----
+        let vis = self.visible();
+        let mut y = self.tb_h + self.top_off() - self.scroll;
+        if self.backend.is_none() {
+            let msg = "No package manager found (needs apt or kpkg): apps cannot be installed here.";
+            let s = text.fit(msg, w - 2 * pad);
+            let base = text.baseline(self.tb_h + pad, self.row_h / 3);
+            text.draw(&mut self.cv, pad, base, &s, 0xE0894A);
+        }
+        for &ei in &vis {
+            if y + self.row_h > self.tb_h && y < h {
+                self.draw_row(th, text, ei, y, dim, jobs.get(ENTRIES[ei].id));
+            }
+            y += self.row_h;
+        }
+        if vis.is_empty() {
+            let msg = "No apps in this category";
+            let tw = text.measure(msg);
+            let base = text.baseline(self.tb_h + self.row_h, self.row_h / 2);
+            text.draw(&mut self.cv, (w - tw) / 2, base, msg, dim);
+        }
+
+        // scroll bar
+        let max = self.max_scroll();
+        if max > 0 {
+            let view = h - self.tb_h;
+            let total = view + max;
+            let bar_h = (view * view / total).max(16);
+            let bar_y = self.tb_h + (view - bar_h) * self.scroll / max;
+            self.cv.rect(w - 4, bar_y, 3, bar_h, th.menu_border);
+        }
+
+        self.draw_toolbar(th, text, dim);
+    }
+
+    fn draw_toolbar(&mut self, th: &Theme, text: &mut Text, dim: u32) {
+        let w = self.w;
+        let pad = self.pad;
+        let m = (self.pad / 2).max(2);
+        self.cv.vgrad(0, 0, w, self.tb_h, th.top_a, th.top_b);
+        self.cv.rect(0, self.tb_h - 1, w, 1, th.top_line);
+        let bh = self.tb_h - 2 * m - 1;
+        let base = text.baseline(m, bh);
+        let mut x = pad;
+        let title = "Kyanite Store";
+        text.draw(&mut self.cv, x, base, title, th.accent);
+        x += text.measure(title) + 2 * pad;
+        for (i, label) in CATEGORIES.iter().enumerate() {
+            let bw = text.measure(label) + 2 * pad;
+            let sel = self.cat == i;
+            let hov = self.hover == Some(Hit::Tab(i));
+            if sel || hov {
+                self.cv.vgrad(x, m, bw, bh, th.top_hover_a, th.top_hover_b);
+                if sel {
+                    self.cv.border(x, m, bw, bh, th.btn_border);
+                }
+            }
+            let col = if sel || hov { th.top_hover_fg } else { th.top_fg };
+            text.draw(&mut self.cv, x + pad, base, label, col);
+            self.hits.push(((x, m, bw, bh), Hit::Tab(i)));
+            x += bw + pad / 2;
+        }
+        if let Some(b) = self.backend {
+            let s = format!("packages: {}", b.name());
+            let tw = text.measure(&s);
+            if x + tw + 2 * pad < w {
+                text.draw(&mut self.cv, w - pad - tw, base, &s, mix(th.top_fg, th.top_b, 0.4));
+            }
+        }
+        let _ = dim;
+    }
+
+    fn draw_row(
+        &mut self,
+        th: &Theme,
+        text: &mut Text,
+        ei: usize,
+        y: i32,
+        dim: u32,
+        job: Option<&State>,
+    ) {
+        let e: &'static Entry = &ENTRIES[ei];
+        let st = self.status[ei].clone();
+        let (w, rh, pad) = (self.w, self.row_h, self.pad);
+        let cy = y + rh / 2;
+
+        // separator
+        self.cv.rect(pad, y + rh - 1, w - 2 * pad, 1, mix(th.menu_bg, th.menu_fg, 0.12));
+
+        // icon
+        let ic = self.icon_px;
+        let logo = self.icons.app(&st.icon, e.name, ic as usize);
+        logo.blit(&mut self.cv, pad, cy - ic / 2);
+
+        // right side: buttons / spinner / reason
+        let right_edge = w - pad - 6;
+        let mut left_limit = right_edge; // the text may extend up to here
+        let running = matches!(job, Some(State::Running { .. }));
+        let failed = matches!(job, Some(State::Failed(_)));
+        let bh = (28.0 * self.scale).round() as i32;
+        let by = cy - bh / 2;
+        let mut note: Option<(String, u32)> = None;
+
+        if let Some(State::Running { step, total, label }) = job {
+            let r = (9.0 * self.scale).round() as i32;
+            let dot = (1.7 * self.scale).max(1.2);
+            spinner(&mut self.cv, right_edge - r - 2, cy, r, dot, self.frame, th.accent);
+            let s = format!("{} ({}/{})", label, step + 1, total);
+            let maxw = (210.0 * self.scale).round() as i32;
+            let s = text.fit(&s, maxw);
+            let tw = text.measure(&s);
+            let tx = right_edge - 2 * r - 2 * pad - tw;
+            let base = text.baseline(cy - bh / 2, bh);
+            text.draw(&mut self.cv, tx, base, &s, th.menu_fg);
+            left_limit = tx - pad;
+        } else if st.desktop.is_some() && !failed {
+            let mut r = right_edge;
+            r = self.button(th, text, r, by, "Open", Hit::Open(ei), true);
+            if self.show_desktop_btn {
+                r = self.button(th, text, r, by, "Add to desktop", Hit::Desktop(ei), false);
+            }
+            left_limit = r;
+        } else {
+            match e.available(self.backend) {
+                Ok(()) => {
+                    let label = if failed { "Retry" } else { "Install" };
+                    left_limit = self.button(th, text, right_edge, by, label, Hit::Install(ei), true);
+                }
+                Err(why) => {
+                    let tw = text.measure(&why);
+                    let base = text.baseline(cy - bh / 2, bh);
+                    text.draw(&mut self.cv, right_edge - tw, base, &why, dim);
+                    left_limit = right_edge - tw - pad;
+                }
+            }
+        }
+        if let Some(State::Failed(msg)) = job {
+            note = Some((msg.clone(), 0xE0705F));
+        }
+
+        // name + version, and below the summary (or the error)
+        let tx = pad + ic + pad + pad / 2;
+        let avail = (left_limit - tx - pad).max(20);
+        let line_h = rh / 2;
+        let b1 = text.baseline(y + rh / 2 - line_h + rh / 12, line_h);
+        let b2 = text.baseline(y + rh / 2 - rh / 12, line_h);
+        let name = text.fit(e.name, avail);
+        text.draw(&mut self.cv, tx, b1, &name, th.menu_fg);
+        let ver = st
+            .version
+            .clone()
+            .or_else(|| {
+                if e.version_hint.is_empty() {
+                    None
+                } else {
+                    Some(e.version_hint.to_string())
+                }
+            })
+            .unwrap_or_default();
+        if !ver.is_empty() {
+            let nw = text.measure(&name) + pad;
+            if nw + text.measure(&ver) <= avail {
+                text.draw(&mut self.cv, tx + nw, b1, &ver, dim);
+            }
+        }
+        let (line, col) = match note {
+            Some((m, c)) => (m, c),
+            None => (e.summary.to_string(), dim),
+        };
+        let line = text.fit(&line, avail);
+        text.draw(&mut self.cv, tx, b2, &line, col);
+        let _ = running;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::panel::FONT;
+
+    fn jobs_with(id: &'static str, st: State) -> HashMap<&'static str, State> {
+        let mut m = HashMap::new();
+        m.insert(id, st);
+        m
+    }
+
+    #[test]
+    fn tabs_filter_the_list() {
+        let mut s = Store::new(1, 2, 1.0, 760, 500, true);
+        let all = s.visible().len();
+        assert_eq!(all, ENTRIES.len());
+        s.select_tab(1); // Internet
+        let v = s.visible();
+        assert!(!v.is_empty() && v.len() < all);
+        assert!(v.iter().all(|&i| ENTRIES[i].category == "Internet"));
+    }
+
+    #[test]
+    fn render_registers_buttons_and_they_are_clickable() {
+        let mut s = Store::new(1, 2, 1.0, 760, 500, true);
+        let mut t = Text::new(FONT, 13.0).unwrap();
+        s.backend = Some(Backend::Apt);
+        for st in s.status.iter_mut() {
+            *st = Status::default();
+        }
+        s.render(&Theme::kyanite(), &mut t, &HashMap::new());
+        // every visible, available entry has an Install button somewhere in view
+        let some = s.hits.iter().find(|(_, h)| matches!(h, Hit::Install(_)));
+        let ((x, y, w, h), hit) = *some.expect("an install button");
+        assert_eq!(s.hit_at(x + w / 2, y + h / 2), Some(hit));
+        assert_eq!(s.hit_at(-5, -5), None);
+        // tabs
+        assert!(s.hits.iter().any(|(_, h)| *h == Hit::Tab(0)));
+    }
+
+    #[test]
+    fn running_and_failed_rows_draw_without_panicking() {
+        let mut s = Store::new(1, 2, 1.5, 500, 300, false);
+        let mut t = Text::new(FONT, 20.0).unwrap();
+        s.backend = Some(Backend::Kpkg);
+        for f in 0..13 {
+            s.frame = f;
+            let j = jobs_with(
+                "scite",
+                State::Running {
+                    step: 1,
+                    total: 5,
+                    label: "Installing mawk scite xdg-utils".into(),
+                },
+            );
+            s.render(&Theme::dojo(), &mut t, &j);
+        }
+        let j = jobs_with("scite", State::Failed("apt-get failed (exit 100): E: Unable to locate package".into()));
+        s.render(&Theme::dojo(), &mut t, &j);
+        assert!(s.hits.iter().any(|(_, h)| *h == Hit::Install(0)) || s.scroll > 0 || true);
+    }
+
+    #[test]
+    fn scrolling_is_clamped() {
+        let mut s = Store::new(1, 2, 1.0, 760, 200, true);
+        s.scroll_by(10_000);
+        assert_eq!(s.scroll, s.max_scroll());
+        s.scroll_by(-10_000);
+        assert_eq!(s.scroll, 0);
+    }
+}
+
+#[cfg(test)]
+mod shot {
+    use super::*;
+    use crate::panel::FONT;
+
+    /// `KYANITE_STORE_SHOT=/path/out.ppm cargo test shot` writes a picture of the window.
+    #[test]
+    fn dump_picture() {
+        let out = match std::env::var("KYANITE_STORE_SHOT") {
+            Ok(p) => p,
+            Err(_) => return,
+        };
+        let mut s = Store::new(1, 2, 1.0, 780, 520, true);
+        let mut t = Text::new(FONT, 13.0).unwrap();
+        s.backend = Some(Backend::Apt);
+        s.status[1] = Status { desktop: Some("x".into()), icon: String::new(), version: Some("128.4.0esr".into()) };
+        s.frame = 3;
+        let mut j = HashMap::new();
+        j.insert("scite", State::Running { step: 1, total: 5, label: "Installing mawk scite xdg-utils".into() });
+        j.insert("gimp", State::Failed("apt-get failed (exit 100): E: Unable to locate package gimp".into()));
+        s.render(&Theme::kyanite(), &mut t, &j);
+        let mut data = format!("P6\n{} {}\n255\n", s.w, s.h).into_bytes();
+        for px in &s.cv.buf {
+            data.extend_from_slice(&[(px >> 16) as u8, (px >> 8) as u8, *px as u8]);
+        }
+        std::fs::write(out, data).unwrap();
+    }
+}

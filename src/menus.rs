@@ -43,6 +43,7 @@ pub enum Act {
     DeskRemove(String),    // shortcut on the desktop to delete
     DeskRefresh,
     File(FileOp),
+    Store,               // open the Kyanite Store window
     Pin(String),         // .desktop file to pin to the top bar
     Unpin(String),       // pinned .desktop file to remove from the top bar
     PinMove(String, i32), // pinned .desktop file, places to move (negative: left)
@@ -103,6 +104,7 @@ pub fn main_menu(cfg: &Config) -> Vec<MItem> {
     let mut v = applications(cfg);
     v.push(MItem::sep());
     v.push(MItem::sub("Places", places(cfg)));
+    v.push(MItem::item("Kyanite Store", Act::Store));
     v.push(MItem::sub("System", system()));
     v
 }

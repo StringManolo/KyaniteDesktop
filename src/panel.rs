@@ -28,6 +28,7 @@ mod files;
 mod menu;
 mod pins;
 mod prompt;
+mod store;
 
 pub(crate) const FONT: &[u8] = include_bytes!("../assets/font.ttf");
 const ALL_DESKTOPS: u32 = 0xFFFF_FFFF;
@@ -39,6 +40,7 @@ x11rb::atom_manager! {
         KYANITE_PANEL,
         KYANITE_PANEL_TICK,
         KYANITE_DESK_CHANGED,
+        KYANITE_STORE_CHANGED,
         WM_PROTOCOLS,
         WM_DELETE_WINDOW,
         _XROOTPMAP_ID,
@@ -558,6 +560,10 @@ struct Panel {
     kc_min: u8,
     kc_per: u8,
     tick_win: u32,
+    // Kyanite Store window and its installs (see store.rs)
+    store: Option<crate::store::Store>,
+    store_jobs: crate::store::installer::Jobs,
+    store_tick: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Panel {
@@ -626,8 +632,8 @@ impl Panel {
         for &id in &ids {
             if self.watched.insert(id) {
                 let mut mask = EventMask::PROPERTY_CHANGE;
-                if self.is_files(id) {
-                    // our own window: keep the events it needs
+                if self.is_files(id) || self.is_store(id) {
+                    // our own windows: keep the events they need
                     mask = mask | files::files_event_mask();
                 }
                 let _ = self
@@ -763,6 +769,10 @@ impl Panel {
                     if e.count == 0 {
                         self.files_redraw();
                     }
+                } else if self.is_store(e.window) {
+                    if e.count == 0 {
+                        self.store_redraw();
+                    }
                 } else if self.is_desk(e.window) {
                     self.desk_expose(e.x as i32, e.y as i32, e.width as i32, e.height as i32);
                 } else if e.count == 0 {
@@ -772,6 +782,8 @@ impl Panel {
             Event::MotionNotify(e) => {
                 if self.is_files(e.event) {
                     self.files_motion(e.event_x as i32, e.event_y as i32);
+                } else if self.is_store(e.event) {
+                    self.store_motion(e.event_x as i32, e.event_y as i32);
                 } else if self.is_desk(e.event) {
                     self.desk_motion(e.event_x as i32, e.event_y as i32);
                 } else if !self.menu_motion(e.event, e.event_y as i32) {
@@ -782,6 +794,8 @@ impl Panel {
             Event::LeaveNotify(e) => {
                 if self.is_files(e.event) {
                     self.files_leave();
+                } else if self.is_store(e.event) {
+                    self.store_leave();
                 } else if self.is_desk(e.event) {
                     self.desk_leave();
                 } else if !self.menu_leave(e.event) {
@@ -800,11 +814,15 @@ impl Panel {
             Event::FocusIn(e) => {
                 if self.is_files(e.event) {
                     self.files_rescan();
+                } else if self.is_store(e.event) {
+                    self.store_focus();
                 }
             }
             Event::DestroyNotify(e) => {
                 if self.is_files(e.window) {
                     self.files_closed();
+                } else if self.is_store(e.window) {
+                    self.store_closed();
                 }
             }
             Event::PropertyNotify(e) => self.on_property(e.window, e.atom),
@@ -813,6 +831,8 @@ impl Panel {
                     self.dirty_geom = true;
                 } else if self.is_files(e.window) {
                     self.files_configure(e.width as i32, e.height as i32);
+                } else if self.is_store(e.window) {
+                    self.store_configure(e.width as i32, e.height as i32);
                 }
             }
             Event::ClientMessage(e) => {
@@ -824,12 +844,19 @@ impl Panel {
                 if e.type_ == self.atoms.KYANITE_DESK_CHANGED {
                     self.desk_rescan();
                 }
+                // An install of the store made progress, or the spinner must turn.
+                if e.type_ == self.atoms.KYANITE_STORE_CHANGED {
+                    self.store_changed();
+                }
                 // The window manager asks the file manager to close.
                 if e.type_ == self.atoms.WM_PROTOCOLS
-                    && self.is_files(e.window)
                     && e.data.as_data32()[0] == self.atoms.WM_DELETE_WINDOW
                 {
-                    self.files_delete_request();
+                    if self.is_files(e.window) {
+                        self.files_delete_request();
+                    } else if self.is_store(e.window) {
+                        self.store_delete_request();
+                    }
                 }
             }
             _ => {}
@@ -1130,6 +1157,9 @@ pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
         kc_min: 0,
         kc_per: 0,
         tick_win,
+        store: None,
+        store_jobs: crate::store::installer::new_jobs(),
+        store_tick: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     };
     panel.load_keymap();
     panel.pins_load();

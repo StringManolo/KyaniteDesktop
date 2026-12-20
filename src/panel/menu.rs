@@ -292,6 +292,10 @@ impl Panel {
             self.files_press(x, y, button);
             return;
         }
+        if self.is_store(win) {
+            self.store_press(x, y, button);
+            return;
+        }
         if self.is_desk(win) {
             self.desk_press(x, y, button);
             return;
@@ -429,6 +433,7 @@ impl Panel {
             Act::DeskRemove(path) => self.desk_remove(&path),
             Act::DeskRefresh => self.desk_rescan(),
             Act::File(op) => self.file_op(op),
+            Act::Store => self.store_open(),
             Act::Pin(path) => self.pin_add(&path),
             Act::Unpin(path) => self.pin_remove(&path),
             Act::PinMove(path, d) => self.pin_move(&path, d),

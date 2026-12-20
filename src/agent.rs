@@ -57,6 +57,43 @@ pub fn request(argv: &[String], cwd: Option<&str>) -> bool {
     s.write_all(line.as_bytes()).is_ok()
 }
 
+/// Is a launch agent configured? (The desktop is then outside the rootfs.)
+pub fn configured() -> bool {
+    AGENT.get().is_some()
+}
+
+/// Ask the agent to run `argv` and wait for it (installs of the store).
+/// `None`: no agent configured or reachable (the caller runs it locally);
+/// otherwise the exit code of the program, as seen inside the rootfs.
+pub fn exec(argv: &[String], cwd: Option<&str>) -> Option<Result<i32, String>> {
+    let path = AGENT.get()?;
+    exec_at(path, argv, cwd)
+}
+
+fn exec_at(path: &str, argv: &[String], cwd: Option<&str>) -> Option<Result<i32, String>> {
+    let mut s = UnixStream::connect(path).ok()?;
+    let mut line = String::from("EXEC\t");
+    line.push_str(&to_guest(cwd.unwrap_or("")));
+    for a in argv {
+        line.push('\t');
+        line.push_str(&to_guest(a).replace(|c: char| c == '\t' || c == '\n', " "));
+    }
+    line.push('\n');
+    if s.write_all(line.as_bytes()).is_err() {
+        return None;
+    }
+    let mut reply = String::new();
+    if BufReader::new(&s).read_line(&mut reply).is_err() || reply.is_empty() {
+        return Some(Err("the launch agent closed the connection".to_string()));
+    }
+    let mut p = reply.trim_end_matches('\n').split('\t');
+    match (p.next(), p.next()) {
+        (Some("EXIT"), Some(code)) => Some(code.parse().map_err(|_| "bad reply from the agent".to_string())),
+        (Some("ERR"), Some(msg)) => Some(Err(msg.to_string())),
+        _ => Some(Err("bad reply from the agent".to_string())),
+    }
+}
+
 /// Server side (runs inside the rootfs).
 pub fn serve(path: &str) -> Result<(), String> {
     if UnixStream::connect(path).is_ok() {
@@ -75,13 +112,23 @@ pub fn serve(path: &str) -> Result<(), String> {
             let mut line = String::new();
             let _ = BufReader::new(&s).read_line(&mut line);
             let mut parts = line.trim_end_matches('\n').split('\t');
-            if parts.next() != Some("RUN") {
+            let cmd = parts.next().unwrap_or("").to_string();
+            if cmd != "RUN" && cmd != "EXEC" {
                 return;
             }
             let cwd = parts.next().unwrap_or("").to_string();
             let argv: Vec<String> = parts.map(|p| p.to_string()).collect();
             let cwd = if cwd.is_empty() { None } else { Some(cwd) };
-            apps::spawn_local(&argv, cwd.as_deref());
+            if cmd == "RUN" {
+                apps::spawn_local(&argv, cwd.as_deref());
+            } else {
+                // run to completion, then report the exit code
+                let reply = match apps::run_wait(&argv, cwd.as_deref()) {
+                    Ok(code) => format!("EXIT\t{}\n", code),
+                    Err(e) => format!("ERR\t{}\n", e.replace(|c: char| c == '\t' || c == '\n', " ")),
+                };
+                let _ = (&s).write_all(reply.as_bytes());
+            }
         });
     }
     Ok(())

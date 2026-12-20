@@ -108,6 +108,8 @@ impl Panel {
             self.prompt_key(kc, state);
         } else if self.is_files(win) {
             self.files_key(kc, state);
+        } else if self.is_store(win) {
+            self.store_key(kc, state);
         } else if self.catcher != 0 && kc == self.esc {
             self.close_menus();
         }

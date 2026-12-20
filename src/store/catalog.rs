@@ -1,0 +1,316 @@
+//! The apps of the Kyanite Store and how to install each one.
+//!
+//! An app is a list of steps. Nothing here goes through a shell (in Kyanite
+//! /bin/sh is not a shell): every step is either a program with its
+//! arguments or a small file operation done by the desktop itself. To add an
+//! app, add an `Entry` to `ENTRIES`.
+
+/// Package manager of the system the desktop runs on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Backend {
+    /// Debian / Ubuntu images: `apt-get`.
+    Apt,
+    /// Kyanite rootfs: `kpkg` (Debian packages, no maintainer scripts).
+    Kpkg,
+}
+
+impl Backend {
+    pub fn name(self) -> &'static str {
+        match self {
+            Backend::Apt => "apt",
+            Backend::Kpkg => "kpkg",
+        }
+    }
+}
+
+pub enum Step {
+    /// Refresh the package lists.
+    Update,
+    /// Install packages from the repositories of the system.
+    Install(&'static [&'static str]),
+    /// Run a program as the current user. `~/` at the start of an argument
+    /// is the home folder.
+    Run(&'static [&'static str]),
+    /// Run a program as root (sudo is used when the desktop is not root).
+    RunRoot(&'static [&'static str]),
+    /// Download a file with curl. One URL per CPU architecture
+    /// (`std::env::consts::ARCH`), `"*"` matches any.
+    Download {
+        urls: &'static [(&'static str, &'static str)],
+        dest: &'static str,
+    },
+    /// Append a line to a file unless the file already has it.
+    AppendLine {
+        path: &'static str,
+        line: &'static str,
+    },
+    /// Create or replace a file. `{home}` in the content is the home folder.
+    /// With `only_root` the file is written only when running as root.
+    Write {
+        path: &'static str,
+        content: &'static str,
+        only_root: bool,
+    },
+}
+
+pub struct Entry {
+    /// Short unique id.
+    pub id: &'static str,
+    pub name: &'static str,
+    pub summary: &'static str,
+    /// One of `CATEGORIES` (not "All").
+    pub category: &'static str,
+    /// The .desktop file the app has once installed (decides "installed",
+    /// supplies the icon and the launch command).
+    pub desktop: &'static str,
+    /// Package whose version is shown (as in the package database).
+    pub package: &'static str,
+    /// Shown as the version while it cannot be read from the system.
+    pub version_hint: &'static str,
+    /// Package managers this recipe works with.
+    pub backends: &'static [Backend],
+    /// CPU architectures it is available for (empty: all).
+    pub arches: &'static [&'static str],
+    pub steps: &'static [Step],
+}
+
+pub const CATEGORIES: [&str; 6] = [
+    "All",
+    "Internet",
+    "Development",
+    "Office",
+    "Graphics",
+    "Security",
+];
+
+const BOTH: &[Backend] = &[Backend::Apt, Backend::Kpkg];
+const APT: &[Backend] = &[Backend::Apt];
+
+// Burp Suite Community: the official Linux installer of PortSwigger (it brings
+// its own Java). Debian does not package it. If PortSwigger changes the URLs,
+// this is the only place to fix.
+const BURP_X64: &str = "https://portswigger.net/burp/releases/startdownload?product=community&type=LinuxX64";
+const BURP_ARM64: &str = "https://portswigger.net/burp/releases/startdownload?product=community&type=LinuxArm64";
+
+// Google only publishes Chrome for amd64.
+const CHROME_DEB: &str = "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb";
+
+// Chromium-based browsers refuse to start as root without --no-sandbox, and
+// the desktop of Kyanite runs as root inside proot. A launcher in
+// ~/.local/share/applications replaces the one of the package (same file
+// name) and is only written when running as root.
+const CHROMIUM_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Chromium\nComment=Web browser\nExec=chromium --no-sandbox %U\nTerminal=false\nIcon=chromium\nCategories=Network;WebBrowser;\nMimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;\n";
+const CHROME_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Google Chrome\nComment=Web browser\nExec=/usr/bin/google-chrome-stable --no-sandbox %U\nTerminal=false\nIcon=google-chrome\nCategories=Network;WebBrowser;\nMimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;\n";
+const BURP_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Burp Suite Community\nComment=Web security testing\nExec={home}/BurpSuite/BurpSuiteCommunity\nTerminal=false\nIcon={home}/BurpSuite/.install4j/BurpSuiteCommunity.png\nCategories=Network;Security;\n";
+
+pub static ENTRIES: &[Entry] = &[
+    Entry {
+        id: "scite",
+        name: "SciTE",
+        summary: "Fast, light text and code editor. Set as the default editor for text files.",
+        category: "Development",
+        desktop: "SciTE.desktop",
+        package: "scite",
+        version_hint: "",
+        backends: BOTH,
+        arches: &[],
+        steps: &[
+            Step::Update,
+            Step::Install(&["mawk", "scite", "xdg-utils"]),
+            Step::Run(&[
+                "xdg-mime",
+                "default",
+                "SciTE.desktop",
+                "text/plain",
+                "inode/x-empty",
+            ]),
+            // UTF-8 by default
+            Step::AppendLine {
+                path: "~/.SciTEUser.properties",
+                line: "code.page=65001",
+            },
+            Step::AppendLine {
+                path: "~/.SciTEUser.properties",
+                line: "character.set=0",
+            },
+        ],
+    },
+    Entry {
+        id: "firefox-esr",
+        name: "Firefox ESR",
+        summary: "The Firefox web browser, Extended Support Release from Debian.",
+        category: "Internet",
+        desktop: "firefox-esr.desktop",
+        package: "firefox-esr",
+        version_hint: "",
+        backends: BOTH,
+        arches: &[],
+        steps: &[Step::Update, Step::Install(&["firefox-esr"])],
+    },
+    Entry {
+        id: "chromium",
+        name: "Chromium",
+        summary: "Open source web browser (the base of Google Chrome).",
+        category: "Internet",
+        desktop: "chromium.desktop",
+        package: "chromium",
+        version_hint: "",
+        backends: BOTH,
+        arches: &[],
+        steps: &[
+            Step::Update,
+            Step::Install(&["chromium"]),
+            Step::Write {
+                path: "~/.local/share/applications/chromium.desktop",
+                content: CHROMIUM_DESKTOP,
+                only_root: true,
+            },
+        ],
+    },
+    Entry {
+        id: "chrome",
+        name: "Google Chrome",
+        summary: "Google's web browser. Downloaded from Google (64-bit Intel/AMD only).",
+        category: "Internet",
+        desktop: "google-chrome.desktop",
+        package: "google-chrome-stable",
+        version_hint: "latest",
+        backends: APT,
+        arches: &["x86_64"],
+        steps: &[
+            Step::Update,
+            Step::Download {
+                urls: &[("*", CHROME_DEB)],
+                dest: "~/.cache/kyanite-store/google-chrome.deb",
+            },
+            Step::RunRoot(&[
+                "apt-get",
+                "install",
+                "-y",
+                "~/.cache/kyanite-store/google-chrome.deb",
+            ]),
+            Step::Write {
+                path: "~/.local/share/applications/google-chrome.desktop",
+                content: CHROME_DESKTOP,
+                only_root: true,
+            },
+        ],
+    },
+    Entry {
+        id: "thunderbird",
+        name: "Thunderbird",
+        summary: "Email, calendar and news client from Mozilla.",
+        category: "Internet",
+        desktop: "thunderbird.desktop",
+        package: "thunderbird",
+        version_hint: "",
+        backends: BOTH,
+        arches: &[],
+        steps: &[Step::Update, Step::Install(&["thunderbird"])],
+    },
+    Entry {
+        id: "geany",
+        name: "Geany",
+        summary: "Lightweight IDE with syntax highlighting, build and project support.",
+        category: "Development",
+        desktop: "geany.desktop",
+        package: "geany",
+        version_hint: "",
+        backends: BOTH,
+        arches: &[],
+        steps: &[Step::Update, Step::Install(&["geany"])],
+    },
+    Entry {
+        id: "libreoffice",
+        name: "LibreOffice",
+        summary: "Office suite: Writer (documents) and Calc (spreadsheets). Large download.",
+        category: "Office",
+        desktop: "libreoffice-writer.desktop",
+        package: "libreoffice-writer",
+        version_hint: "",
+        backends: BOTH,
+        arches: &[],
+        steps: &[
+            Step::Update,
+            Step::Install(&["libreoffice-writer", "libreoffice-calc"]),
+        ],
+    },
+    Entry {
+        id: "gimp",
+        name: "GIMP",
+        summary: "Image editor for photos, drawing and graphics.",
+        category: "Graphics",
+        desktop: "gimp.desktop",
+        package: "gimp",
+        version_hint: "",
+        backends: BOTH,
+        arches: &[],
+        steps: &[Step::Update, Step::Install(&["gimp"])],
+    },
+    Entry {
+        id: "burpsuite",
+        name: "Burp Suite Community",
+        summary: "Web application security testing proxy. Official installer from PortSwigger.",
+        category: "Security",
+        desktop: "burpsuite.desktop",
+        package: "",
+        version_hint: "latest",
+        backends: BOTH,
+        arches: &["x86_64", "aarch64"],
+        steps: &[
+            Step::Download {
+                urls: &[("x86_64", BURP_X64), ("aarch64", BURP_ARM64)],
+                dest: "~/.cache/kyanite-store/burpsuite-installer.sh",
+            },
+            Step::Run(&["chmod", "+x", "~/.cache/kyanite-store/burpsuite-installer.sh"]),
+            // install4j unattended mode: -q (no questions), -dir (target folder)
+            Step::Run(&[
+                "~/.cache/kyanite-store/burpsuite-installer.sh",
+                "-q",
+                "-dir",
+                "~/BurpSuite",
+            ]),
+            Step::Write {
+                path: "~/.local/share/applications/burpsuite.desktop",
+                content: BURP_DESKTOP,
+                only_root: false,
+            },
+        ],
+    },
+];
+
+impl Entry {
+    /// Is there a recipe for this package manager and CPU?
+    pub fn available(&self, backend: Option<Backend>) -> Result<(), String> {
+        let arch = std::env::consts::ARCH;
+        if !self.arches.is_empty() && !self.arches.contains(&arch) {
+            return Err(format!("Not available for {}", arch));
+        }
+        match backend {
+            None => Err("No package manager found".to_string()),
+            Some(b) if !self.backends.contains(&b) => {
+                Err(format!("Not available with {}", b.name()))
+            }
+            Some(_) => Ok(()),
+        }
+    }
+}
+
+impl Step {
+    /// What the store shows while the step runs.
+    pub fn label(&self) -> String {
+        match self {
+            Step::Update => "Updating package lists".to_string(),
+            Step::Install(_) => "Installing packages".to_string(),
+            Step::Run(a) | Step::RunRoot(a) => match a.first() {
+                Some(p) if p.ends_with("xdg-mime") || *p == "xdg-mime" => {
+                    "Setting default application".to_string()
+                }
+                Some(p) if p.contains("installer") => "Running the installer".to_string(),
+                _ => "Configuring".to_string(),
+            },
+            Step::Download { .. } => "Downloading".to_string(),
+            Step::AppendLine { .. } | Step::Write { .. } => "Configuring".to_string(),
+        }
+    }
+}

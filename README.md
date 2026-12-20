@@ -21,6 +21,7 @@ manager, wallpaper manager and panel. No shell, no ImageMagick, no
 | `wallpaper` | decodes PNG/JPEG, renders (blur / fill / fit) and sets the root pixmap; slideshow, resolution changes (debounced) |
 | `panel` | top bar (menus, user, clock) and bottom bar (taskbar, pager), EWMH struts, 2 themes (`dojo`, `kyanite`) |
 | `ctl` | unix-socket control of the running session |
+| `store` | **Kyanite Store** (menu: *Kyanite Store*): apps with icon, name and version that install with one click, no terminal visible (spinner + current step). Recipes are in `src/store/catalog.rs`: apt on Debian/Ubuntu images, `kpkg` on Kyanite. Output goes to `kyanite-store-<uid>.log` in the temp dir. Current apps: SciTE, Firefox ESR, Chromium, Google Chrome (amd64), Thunderbird, Geany, LibreOffice, GIMP, Burp Suite Community (official installer) |
 | `deps` | on Kyanite (hostname contains `yanit`) installs Openbox + curl with `kpkg add curl openbox --force` when Openbox is missing (runs `kpkg update` and retries if it fails) |
 
 ## Panel features

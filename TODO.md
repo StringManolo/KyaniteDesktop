@@ -1,7 +1,7 @@
 ### New
 
 - apk add xterm openbox --force (ship it inside)
-- add shop for apps like Chrome / firefox, etc (setups icon in desktop)
+- ~~add shop for apps~~ done: Kyanite Store (src/store). Pending: test on real KyaniteAndroid (agent EXEC), uninstall button, search box
 
 - Make fullscreen trully full screen on kyaAndroid
 
