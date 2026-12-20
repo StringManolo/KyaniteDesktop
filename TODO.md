@@ -7,6 +7,7 @@
 
 - Add translation to 'applications, places, system... Based on selected language in Kaynkte Android. (Should not affect PC images), (Need to think about apps creating their own .desktop in english, like Internet by firefox
 
+- Add more themes and allow to swap them
 
 - Set real wallpaper timming
 - Integrate graphic server like termux:x11 on kyaniteAndroid (launch a separate window just for graphic frol withit the sh script)

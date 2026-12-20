@@ -206,7 +206,7 @@ fn update(backend: Backend) -> Result<(), String> {
     }
 }
 
-fn install(backend: Backend, pkgs: &[&str]) -> Result<(), String> {
+fn install_argv(backend: Backend, pkgs: &[&str]) -> Vec<String> {
     let mut argv: Vec<String> = Vec::new();
     match backend {
         Backend::Apt => {
@@ -219,6 +219,11 @@ fn install(backend: Backend, pkgs: &[&str]) -> Result<(), String> {
             argv.push("--force".to_string());
         }
     }
+    argv
+}
+
+fn install(backend: Backend, pkgs: &[&str]) -> Result<(), String> {
+    let argv = install_argv(backend, pkgs);
     if exec(&argv, true).is_ok() {
         return Ok(());
     }
@@ -303,7 +308,136 @@ fn run_step(backend: Backend, step: &Step) -> Result<(), String> {
             }
             write_file(&expand(path), &expand(content))
         }
+        Step::Optional(inner) => {
+            if let Err(e) = run_step(backend, inner) {
+                klog!("[Store] optional step failed (ignored): {}", e);
+            }
+            Ok(())
+        }
+        Step::GtkFixup => {
+            gtk_fixup(backend);
+            Ok(())
+        }
     }
+}
+
+// ------------------------------------------------------------
+// GTK fixup
+// ------------------------------------------------------------
+
+/// Packages GTK3 apps need at run time. kpkg installs them but runs no
+/// maintainer scripts, so the caches below are never generated.
+const GTK_PKGS: &[&str] = &[
+    "librsvg2-common",         // SVG loader for gdk-pixbuf
+    "libgdk-pixbuf2.0-bin",    // gdk-pixbuf-query-loaders
+    "libgtk-3-bin",            // gtk-update-icon-cache
+    "libgtk-3-common",         // GSettings schemas of GTK (file chooser, ...)
+    "libglib2.0-bin",          // glib-compile-schemas
+    "gsettings-desktop-schemas",
+    "dconf-gsettings-backend",
+    "adwaita-icon-theme",      // fallback icons (image-missing aborts GTK)
+    "hicolor-icon-theme",
+    "shared-mime-info",
+];
+
+/// Run a rootfs program as root; errors are only logged.
+fn try_exec(argv: &[&str]) {
+    let v: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+    if let Err(e) = exec(&v, true) {
+        klog!("[Store] gtk-fixup: ignored: {}", e);
+    }
+}
+
+/// Path (inside the rootfs) of `gdk-pixbuf-query-loaders`: it is not in PATH
+/// on Debian, it lives in /usr/lib/<multiarch>/gdk-pixbuf-2.0/.
+fn find_pixbuf_query_loaders() -> Option<String> {
+    let root = rootfs();
+    if have_in_rootfs("gdk-pixbuf-query-loaders") {
+        return Some("gdk-pixbuf-query-loaders".to_string());
+    }
+    let mut dirs = vec!["/usr/lib".to_string()];
+    if let Ok(rd) = std::fs::read_dir(format!("{}/usr/lib", root)) {
+        for e in rd.flatten() {
+            dirs.push(format!("/usr/lib/{}", e.file_name().to_string_lossy()));
+        }
+    }
+    dirs.into_iter()
+        .map(|d| format!("{}/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders", d))
+        .find(|p| Path::new(&format!("{}{}", root, p)).is_file())
+}
+
+/// 32 hex characters, as in /etc/machine-id.
+fn new_machine_id() -> String {
+    let from_kernel = std::fs::read_to_string("/proc/sys/kernel/random/uuid")
+        .map(|s| s.replace('-', "").trim().to_string())
+        .unwrap_or_default();
+    if from_kernel.len() == 32 {
+        return from_kernel;
+    }
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{:016x}{:016x}", t as u64, (t >> 64) as u64 ^ std::process::id() as u64)
+}
+
+/// Make GTK3 apps start in the rootfs. Never fails: a missing package or
+/// program is logged and the install goes on.
+pub fn gtk_fixup(backend: Backend) {
+    let root = rootfs();
+    klog!("[Store] gtk-fixup: start");
+
+    // 1. packages: all at once, then one by one (no update/retry per package)
+    if exec(&install_argv(backend, GTK_PKGS), true).is_err() {
+        klog!("[Store] gtk-fixup: bulk install failed, trying one by one");
+        for p in GTK_PKGS {
+            if let Err(e) = exec(&install_argv(backend, &[p]), true) {
+                klog!("[Store] gtk-fixup: {} skipped: {}", p, e);
+            }
+        }
+    }
+
+    // 2. /etc/machine-id (dbus and GLib want it; dbus-uuidgen not needed)
+    let mid = format!("{}/etc/machine-id", root);
+    if std::fs::read_to_string(&mid).map(|s| s.trim().is_empty()).unwrap_or(true) {
+        if let Err(e) = write_file(&mid, &format!("{}\n", new_machine_id())) {
+            klog!("[Store] gtk-fixup: machine-id: {}", e);
+        }
+    }
+    let dbus_id = format!("{}/var/lib/dbus/machine-id", root);
+    if !Path::new(&dbus_id).exists() {
+        let _ = std::fs::create_dir_all(format!("{}/var/lib/dbus", root));
+        let _ = std::os::unix::fs::symlink("/etc/machine-id", &dbus_id);
+    }
+
+    // 3. GSettings schemas: without them GLib aborts ("No GSettings schemas are installed")
+    if have_in_rootfs("glib-compile-schemas") {
+        try_exec(&["glib-compile-schemas", "/usr/share/glib-2.0/schemas"]);
+    }
+
+    // 4. gdk-pixbuf loaders cache (PNG/SVG decoding)
+    if let Some(q) = find_pixbuf_query_loaders() {
+        try_exec(&[q.as_str(), "--update-cache"]);
+    }
+
+    // 5. icon caches of every installed theme
+    if have_in_rootfs("gtk-update-icon-cache") {
+        if let Ok(rd) = std::fs::read_dir(format!("{}/usr/share/icons", root)) {
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if e.path().join("index.theme").is_file() {
+                    let dir = format!("/usr/share/icons/{}", name);
+                    try_exec(&["gtk-update-icon-cache", "-f", "-t", dir.as_str()]);
+                }
+            }
+        }
+    }
+
+    // 6. MIME database
+    if have_in_rootfs("update-mime-database") {
+        try_exec(&["update-mime-database", "/usr/share/mime"]);
+    }
+    klog!("[Store] gtk-fixup: done");
 }
 
 /// Run all the steps of an entry. `progress(step, total, label)` is called
@@ -480,6 +614,49 @@ mod tests {
         assert_eq!(pkgs, ["mawk", "scite", "xdg-utils"]);
         assert!(mime);
         assert_eq!(lines, ["code.page=65001", "character.set=0"]);
+    }
+
+    #[test]
+    fn optional_step_never_fails_the_install() {
+        use super::super::catalog::{Entry, Step};
+        static E: Entry = Entry {
+            id: "t2",
+            icon: &[],
+            name: "t2",
+            summary: "",
+            category: "Internet",
+            desktop: "t.desktop",
+            package: "",
+            version_hint: "",
+            backends: &[Backend::Apt, Backend::Kpkg],
+            arches: &[],
+            steps: &[
+                Step::Run(&["true"]),
+                Step::Optional(&Step::Run(&["false"])),
+                Step::Optional(&Step::Run(&["/nonexistent/prog"])),
+                Step::Run(&["true"]),
+            ],
+        };
+        let mut seen = Vec::new();
+        let r = run_all(&E, Backend::Apt, &mut |i, n, _| seen.push((i, n)));
+        assert!(r.is_ok(), "{:?}", r);
+        assert_eq!(seen.len(), 4);
+    }
+
+    #[test]
+    fn machine_id_has_32_hex_chars() {
+        let id = new_machine_id();
+        assert_eq!(id.len(), 32, "{}", id);
+        assert!(id.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn gimp_and_geany_run_the_gtk_fixup() {
+        use super::super::catalog::{Step, ENTRIES};
+        for id in ["gimp", "geany"] {
+            let e = ENTRIES.iter().find(|e| e.id == id).unwrap();
+            assert!(e.steps.iter().any(|s| matches!(s, Step::GtkFixup)), "{}", id);
+        }
     }
 
     #[test]

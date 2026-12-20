@@ -51,6 +51,14 @@ pub enum Step {
         content: &'static str,
         only_root: bool,
     },
+    /// Run another step but never fail the install because of it: an error
+    /// is written to the store log and the next step runs anyway.
+    Optional(&'static Step),
+    /// Make GTK3 apps work in the rootfs (kpkg runs no maintainer scripts):
+    /// GTK/pixbuf/icon dependencies, GSettings schemas, pixbuf loaders cache,
+    /// icon caches, MIME database and /etc/machine-id. Every part is
+    /// best-effort, this step never fails (see `installer::gtk_fixup`).
+    GtkFixup,
 }
 
 pub struct Entry {
@@ -227,7 +235,7 @@ pub static ENTRIES: &[Entry] = &[
         version_hint: "",
         backends: BOTH,
         arches: &[],
-        steps: &[Step::Update, Step::Install(&["geany"])],
+        steps: &[Step::Update, Step::Install(&["geany"]), Step::GtkFixup],
     },
     Entry {
         id: "libreoffice",
@@ -256,7 +264,13 @@ pub static ENTRIES: &[Entry] = &[
         version_hint: "",
         backends: BOTH,
         arches: &[],
-        steps: &[Step::Update, Step::Install(&["gimp"])],
+        steps: &[
+            Step::Update,
+            Step::Install(&["gimp"]),
+            Step::GtkFixup,
+            // GIMP wants an XDG documents folder for its file dialogs
+            Step::Optional(&Step::Run(&["mkdir", "-p", "~/Documents", "~/Pictures"])),
+        ],
     },
     Entry {
         id: "burpsuite",
@@ -323,6 +337,8 @@ impl Step {
             },
             Step::Download { .. } => "Downloading".to_string(),
             Step::AppendLine { .. } | Step::Write { .. } => "Configuring".to_string(),
+            Step::Optional(s) => s.label(),
+            Step::GtkFixup => "Preparing the graphical libraries".to_string(),
         }
     }
 }
