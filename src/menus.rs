@@ -104,9 +104,43 @@ pub fn main_menu(cfg: &Config) -> Vec<MItem> {
     let mut v = applications(cfg);
     v.push(MItem::sep());
     v.push(MItem::sub("Places", places(cfg)));
-    v.push(MItem::item("Kyanite Store", Act::Store));
+    let mut store = MItem::item("Kyanite Store", Act::Store);
+    if let Some(path) = store_launcher() {
+        let mut ctx = Vec::new();
+        if cfg.top {
+            ctx.push(MItem::item("Pin to panel", Act::Pin(path.clone())));
+        }
+        if cfg.desktop_icons {
+            ctx.push(MItem::item("Add to desktop", Act::AddToDesktop(path)));
+        }
+        store = store.with_ctx(ctx);
+    }
+    v.push(store);
     v.push(MItem::sub("System", system()));
     v
+}
+
+static STORE_ICON: &[u8] = include_bytes!("../assets/store/kyanite-store.png");
+
+/// The Kyanite Store as a `.desktop` file (with its icon next to it), so that it can be
+/// pinned to the panel or added to the desktop like any app. `kyanite-desktop store`
+/// asks the running panel to open the window.
+pub fn store_launcher() -> Option<String> {
+    let dir = format!("{}/launchers", util::config_dir());
+    std::fs::create_dir_all(&dir).ok()?;
+    let icon = format!("{}/kyanite-store.png", dir);
+    if std::fs::read(&icon).ok().as_deref() != Some(STORE_ICON) {
+        std::fs::write(&icon, STORE_ICON).ok()?;
+    }
+    let path = format!("{}/kyanite-store.desktop", dir);
+    let content = format!(
+        "[Desktop Entry]\nType=Application\nName=Kyanite Store\nComment=Install apps\nExec=kyanite-desktop store\nIcon={}\nTerminal=false\nCategories=System;PackageManager;\n",
+        icon
+    );
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(content.as_str()) {
+        std::fs::write(&path, content).ok()?;
+    }
+    Some(path)
 }
 
 /// The configured terminal as a `.desktop` file (kept in the config folder),

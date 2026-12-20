@@ -28,6 +28,11 @@ pub enum Step {
     Update,
     /// Install packages from the repositories of the system.
     Install(&'static [&'static str]),
+    /// Remove packages (apt-get remove / kpkg del).
+    Remove(&'static [&'static str]),
+    /// Delete a file or folder of the user. Only paths inside the home folder
+    /// are accepted (`~/...`), anything else is refused.
+    RemovePath(&'static str),
     /// Run a program as the current user. `~/` at the start of an argument
     /// is the home folder.
     Run(&'static [&'static str]),
@@ -83,6 +88,8 @@ pub struct Entry {
     /// CPU architectures it is available for (empty: all).
     pub arches: &'static [&'static str],
     pub steps: &'static [Step],
+    /// Steps that remove the app (what `Install` put on the system).
+    pub uninstall: &'static [Step],
 }
 
 pub const CATEGORIES: [&str; 6] = [
@@ -146,6 +153,7 @@ pub static ENTRIES: &[Entry] = &[
                 line: "character.set=0",
             },
         ],
+        uninstall: &[Step::Remove(&["scite"])],
     },
     Entry {
         id: "firefox-esr",
@@ -159,6 +167,7 @@ pub static ENTRIES: &[Entry] = &[
         backends: BOTH,
         arches: &[],
         steps: &[Step::Update, Step::Install(&["firefox-esr"])],
+        uninstall: &[Step::Remove(&["firefox-esr"])],
     },
     Entry {
         id: "chromium",
@@ -180,6 +189,7 @@ pub static ENTRIES: &[Entry] = &[
                 only_root: true,
             },
         ],
+        uninstall: &[Step::Remove(&["chromium"]), Step::RemovePath("~/.local/share/applications/chromium.desktop")],
     },
     Entry {
         id: "chrome",
@@ -210,6 +220,7 @@ pub static ENTRIES: &[Entry] = &[
                 only_root: true,
             },
         ],
+        uninstall: &[Step::RunRoot(&["apt-get", "remove", "-y", "google-chrome-stable"]), Step::RemovePath("~/.local/share/applications/google-chrome.desktop"), Step::RemovePath("~/.cache/kyanite-store/google-chrome.deb")],
     },
     Entry {
         id: "thunderbird",
@@ -223,6 +234,7 @@ pub static ENTRIES: &[Entry] = &[
         backends: BOTH,
         arches: &[],
         steps: &[Step::Update, Step::Install(&["thunderbird"])],
+        uninstall: &[Step::Remove(&["thunderbird"])],
     },
     Entry {
         id: "geany",
@@ -236,6 +248,7 @@ pub static ENTRIES: &[Entry] = &[
         backends: BOTH,
         arches: &[],
         steps: &[Step::Update, Step::Install(&["geany"]), Step::GtkFixup],
+        uninstall: &[Step::Remove(&["geany"])],
     },
     Entry {
         id: "libreoffice",
@@ -252,6 +265,7 @@ pub static ENTRIES: &[Entry] = &[
             Step::Update,
             Step::Install(&["libreoffice-writer", "libreoffice-calc"]),
         ],
+        uninstall: &[Step::Remove(&["libreoffice-writer", "libreoffice-calc"])],
     },
     Entry {
         id: "gimp",
@@ -271,6 +285,7 @@ pub static ENTRIES: &[Entry] = &[
             // GIMP wants an XDG documents folder for its file dialogs
             Step::Optional(&Step::Run(&["mkdir", "-p", "~/Documents", "~/Pictures"])),
         ],
+        uninstall: &[Step::Remove(&["gimp"])],
     },
     Entry {
         id: "burpsuite",
@@ -302,6 +317,7 @@ pub static ENTRIES: &[Entry] = &[
                 only_root: false,
             },
         ],
+        uninstall: &[Step::RemovePath("~/BurpSuite"), Step::RemovePath("~/.local/share/applications/burpsuite.desktop"), Step::RemovePath("~/.cache/kyanite-store/burpsuite-installer.sh")],
     },
 ];
 
@@ -328,6 +344,8 @@ impl Step {
         match self {
             Step::Update => "Updating package lists".to_string(),
             Step::Install(_) => "Installing packages".to_string(),
+            Step::Remove(_) => "Removing packages".to_string(),
+            Step::RemovePath(_) => "Removing files".to_string(),
             Step::Run(a) | Step::RunRoot(a) => match a.first() {
                 Some(p) if p.ends_with("xdg-mime") || *p == "xdg-mime" => {
                     "Setting default application".to_string()

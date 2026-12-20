@@ -23,8 +23,10 @@ type Rect = (i32, i32, i32, i32);
 pub enum Hit {
     Tab(usize),
     Install(usize),
+    Uninstall(usize),
     Open(usize),
     Desktop(usize),
+    ClearSearch,
 }
 
 /// What the system says about an entry (refreshed by `Store::rescan`).
@@ -47,6 +49,10 @@ pub struct Store {
     pub cat: usize,
     pub scroll: i32,
     pub hover: Option<Hit>,
+    /// Text of the search box (the window types into it).
+    pub query: String,
+    /// Entry whose Uninstall button was clicked once (it asks to click again).
+    pub confirm: Option<usize>,
     /// Spinner animation frame.
     pub frame: u32,
     pub status: Vec<Status>,
@@ -56,6 +62,7 @@ pub struct Store {
     scale: f32,
     hits: Vec<(Rect, Hit)>,
     tb_h: i32,
+    sb_h: i32,
     row_h: i32,
     pad: i32,
     icon_px: i32,
@@ -108,6 +115,8 @@ impl Store {
             cat: 0,
             scroll: 0,
             hover: None,
+            query: String::new(),
+            confirm: None,
             frame: 0,
             status: vec![Status::default(); ENTRIES.len()],
             was_running: HashSet::new(),
@@ -115,6 +124,7 @@ impl Store {
             scale,
             hits: Vec::new(),
             tb_h: ((34.0 * scale).round() as i32).max(22),
+            sb_h: ((36.0 * scale).round() as i32).max(24),
             row_h: ((68.0 * scale).round() as i32).max(40),
             pad: ((10.0 * scale).round() as i32).max(4),
             icon_px: ((44.0 * scale).round() as i32).max(24),
@@ -154,10 +164,52 @@ impl Store {
     }
 
     /// Entries of the selected category.
+    /// Entries to show: the ones that match the search (in every category), or
+    /// those of the selected category.
     pub fn visible(&self) -> Vec<usize> {
+        let q = self.query.to_lowercase();
+        let words: Vec<&str> = q.split_whitespace().collect();
         (0..ENTRIES.len())
-            .filter(|&i| self.cat == 0 || ENTRIES[i].category == CATEGORIES[self.cat])
+            .filter(|&i| {
+                let e = &ENTRIES[i];
+                if words.is_empty() {
+                    return self.cat == 0 || e.category == CATEGORIES[self.cat];
+                }
+                let hay = format!("{} {} {} {}", e.name, e.summary, e.id, e.category).to_lowercase();
+                words.iter().all(|w| hay.contains(w))
+            })
             .collect()
+    }
+
+    /// Height of the tabs and the search box together.
+    fn head(&self) -> i32 {
+        self.tb_h + self.sb_h
+    }
+
+    pub fn type_char(&mut self, c: char) {
+        if !c.is_control() && self.query.chars().count() < 40 {
+            self.query.push(c);
+            self.query_changed();
+        }
+    }
+
+    pub fn backspace(&mut self) {
+        if self.query.pop().is_some() {
+            self.query_changed();
+        }
+    }
+
+    pub fn clear_query(&mut self) {
+        if !self.query.is_empty() {
+            self.query.clear();
+            self.query_changed();
+        }
+    }
+
+    fn query_changed(&mut self) {
+        self.scroll = 0;
+        self.confirm = None;
+        self.hover = None;
     }
 
     fn top_off(&self) -> i32 {
@@ -170,7 +222,7 @@ impl Store {
 
     fn max_scroll(&self) -> i32 {
         let content = self.top_off() + self.visible().len() as i32 * self.row_h;
-        (content - (self.h - self.tb_h)).max(0)
+        (content - (self.h - self.head())).max(0)
     }
 
     pub fn clamp_scroll(&mut self) {
@@ -183,18 +235,29 @@ impl Store {
     }
 
     pub fn page(&self) -> i32 {
-        (self.h - self.tb_h) / 2
+        (self.h - self.head()) / 2
     }
 
     pub fn select_tab(&mut self, i: usize) {
         if i < CATEGORIES.len() {
             self.cat = i;
             self.scroll = 0;
+            self.query.clear();
+            self.confirm = None;
         }
     }
 
     pub fn hit_at(&self, x: i32, y: i32) -> Option<Hit> {
-        self.hits.iter().find(|(r, _)| inside(*r, x, y)).map(|(_, h)| *h)
+        // The tabs and the search box are drawn over the list: rows scrolled under
+        // them must not catch the click.
+        let in_head = y < self.head();
+        self.hits
+            .iter()
+            .rev()
+            .find(|(r, h)| {
+                inside(*r, x, y) && (!in_head || matches!(h, Hit::Tab(_) | Hit::ClearSearch))
+            })
+            .map(|(_, h)| *h)
     }
 
     fn button(
@@ -249,33 +312,38 @@ impl Store {
 
         // ---- list ----
         let vis = self.visible();
-        let mut y = self.tb_h + self.top_off() - self.scroll;
+        let mut y = self.head() + self.top_off() - self.scroll;
         if self.backend.is_none() {
             let msg = "No package manager found (needs apt or kpkg): apps cannot be installed here.";
             let s = text.fit(msg, w - 2 * pad);
-            let base = text.baseline(self.tb_h + pad, self.row_h / 3);
+            let base = text.baseline(self.head() + pad, self.row_h / 3);
             text.draw(&mut self.cv, pad, base, &s, 0xE0894A);
         }
         for &ei in &vis {
-            if y + self.row_h > self.tb_h && y < h {
+            if y + self.row_h > self.head() && y < h {
                 self.draw_row(th, text, ei, y, dim, jobs.get(ENTRIES[ei].id));
             }
             y += self.row_h;
         }
         if vis.is_empty() {
-            let msg = "No apps in this category";
-            let tw = text.measure(msg);
-            let base = text.baseline(self.tb_h + self.row_h, self.row_h / 2);
-            text.draw(&mut self.cv, (w - tw) / 2, base, msg, dim);
+            let msg = if self.query.is_empty() {
+                "No apps in this category".to_string()
+            } else {
+                format!("No apps match \"{}\"", self.query)
+            };
+            let msg = text.fit(&msg, w - 2 * pad);
+            let tw = text.measure(&msg);
+            let base = text.baseline(self.head() + self.row_h, self.row_h / 2);
+            text.draw(&mut self.cv, (w - tw) / 2, base, &msg, dim);
         }
 
         // scroll bar
         let max = self.max_scroll();
         if max > 0 {
-            let view = h - self.tb_h;
+            let view = h - self.head();
             let total = view + max;
             let bar_h = (view * view / total).max(16);
-            let bar_y = self.tb_h + (view - bar_h) * self.scroll / max;
+            let bar_y = self.head() + (view - bar_h) * self.scroll / max;
             self.cv.rect(w - 4, bar_y, 3, bar_h, th.menu_border);
         }
 
@@ -316,7 +384,29 @@ impl Store {
                 text.draw(&mut self.cv, w - pad - tw, base, &s, mix(th.top_fg, th.top_b, 0.4));
             }
         }
-        let _ = dim;
+        // search box
+        let (sy, sh) = (self.tb_h, self.sb_h);
+        self.cv.rect(0, sy, w, sh, mix(th.menu_bg, 0x000000, 0.12));
+        self.cv.rect(0, sy + sh - 1, w, 1, th.menu_sep);
+        let (bx, by) = (pad, sy + m + 1);
+        let (bw, bh2) = (w - 2 * pad, sh - 2 * m - 2);
+        self.cv.rect(bx, by, bw, bh2, mix(th.menu_bg, 0x000000, 0.3));
+        self.cv.border(bx, by, bw, bh2, mix(th.menu_bg, th.menu_fg, 0.3));
+        let sbase = text.baseline(by, bh2);
+        if self.query.is_empty() {
+            text.draw(&mut self.cv, bx + pad, sbase, "Search apps: just start typing", dim);
+        } else {
+            let q = text.fit(&self.query, bw - 4 * pad - bh2);
+            text.draw(&mut self.cv, bx + pad, sbase, &q, th.menu_fg);
+            let cx = bx + pad + text.measure(&q) + 1;
+            self.cv.rect(cx, by + 4, 1, bh2 - 8, th.accent);
+            // clear button
+            let hov = self.hover == Some(Hit::ClearSearch);
+            let xw = text.measure("x");
+            let col = if hov { th.menu_fg } else { dim };
+            text.draw(&mut self.cv, bx + bw - pad - xw, sbase, "x", col);
+            self.hits.push(((bx + bw - 2 * pad - xw, by, 2 * pad + xw, bh2), Hit::ClearSearch));
+        }
     }
 
     fn draw_row(
@@ -347,30 +437,43 @@ impl Store {
 
         // right side: buttons / spinner / reason
         let right_edge = w - pad - 6;
-        let mut left_limit = right_edge; // the text may extend up to here
-        let running = matches!(job, Some(State::Running { .. }));
+        let left_limit: i32; // the text may extend up to here
         let failed = matches!(job, Some(State::Failed(_)));
         let bh = (28.0 * self.scale).round() as i32;
         let by = cy - bh / 2;
         let mut note: Option<(String, u32)> = None;
 
-        if let Some(State::Running { step, total, label }) = job {
+        let busy: Option<(String, u32, u32)> = match job {
+            Some(State::Running { step, total, label }) => {
+                Some((format!("{} ({}/{})", label, step + 1, total), th.accent, th.menu_fg))
+            }
+            Some(State::Waiting(m)) => Some((m.clone(), mix(th.accent, th.menu_bg, 0.5), dim)),
+            _ => None,
+        };
+        if let Some((label, spin_col, txt_col)) = busy {
             let r = (9.0 * self.scale).round() as i32;
             let dot = (1.7 * self.scale).max(1.2);
-            spinner(&mut self.cv, right_edge - r - 2, cy, r, dot, self.frame, th.accent);
-            let s = format!("{} ({}/{})", label, step + 1, total);
-            let maxw = (210.0 * self.scale).round() as i32;
-            let s = text.fit(&s, maxw);
+            spinner(&mut self.cv, right_edge - r - 2, cy, r, dot, self.frame, spin_col);
+            let maxw = (250.0 * self.scale).round() as i32;
+            let s = text.fit(&label, maxw);
             let tw = text.measure(&s);
             let tx = right_edge - 2 * r - 2 * pad - tw;
             let base = text.baseline(cy - bh / 2, bh);
-            text.draw(&mut self.cv, tx, base, &s, th.menu_fg);
+            text.draw(&mut self.cv, tx, base, &s, txt_col);
             left_limit = tx - pad;
-        } else if st.desktop.is_some() && !failed {
+        } else if st.desktop.is_some() {
             let mut r = right_edge;
             r = self.button(th, text, r, by, "Open", Hit::Open(ei), true);
             if self.show_desktop_btn {
                 r = self.button(th, text, r, by, "Add to desktop", Hit::Desktop(ei), false);
+            }
+            if self.backend.is_some() {
+                let label = if self.confirm == Some(ei) {
+                    "Click again to confirm"
+                } else {
+                    "Uninstall"
+                };
+                r = self.button(th, text, r, by, label, Hit::Uninstall(ei), false);
             }
             left_limit = r;
         } else {
@@ -422,7 +525,6 @@ impl Store {
         };
         let line = text.fit(&line, avail);
         text.draw(&mut self.cv, tx, b2, &line, col);
-        let _ = running;
     }
 }
 

@@ -101,6 +101,7 @@ fn main() {
                 }
             }
         }
+        "store" => report(panel::ask_store_open()),
         "deps" => {
             if deps::ensure(&cli.cfg) {
                 0

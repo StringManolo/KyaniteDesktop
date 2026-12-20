@@ -239,11 +239,31 @@ pub fn in_terminal(term: &str, argv: &[String]) -> Vec<String> {
     t
 }
 
+/// Set by the panel: opens the Kyanite Store window of this process.
+static STORE_OPENER: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+
+pub fn set_store_opener(f: Box<dyn Fn() + Send + Sync>) {
+    let _ = STORE_OPENER.set(f);
+}
+
+/// Is this the command of the launcher of the store (`kyanite-desktop store`)?
+pub fn is_store_command(argv: &[String]) -> bool {
+    argv.len() == 2 && argv[0] == "kyanite-desktop" && argv[1] == "store"
+}
+
 /// Run a program: through the launch agent when one is configured (native
 /// desktop outside the rootfs), otherwise directly.
 pub fn spawn(argv: &[String], cwd: Option<&str>) {
     if argv.is_empty() {
         return;
+    }
+    // The launcher of the store: the panel opens the window itself, so it works
+    // wherever the binary is (or is not) installed.
+    if is_store_command(argv) {
+        if let Some(f) = STORE_OPENER.get() {
+            f();
+            return;
+        }
     }
     if crate::agent::request(argv, cwd) {
         return;
@@ -251,10 +271,23 @@ pub fn spawn(argv: &[String], cwd: Option<&str>) {
     spawn_local(argv, cwd);
 }
 
-/// Run a program to completion and return its exit code (installs of the
-/// store). Its output is appended to the store log, never shown.
-pub fn run_wait(argv: &[String], cwd: Option<&str>) -> Result<i32, String> {
-    use std::io::Write;
+/// Last `max` characters of the last `lines` non-empty lines of `text`, on one line.
+pub fn tail_of(text: &str, lines: usize, max: usize) -> String {
+    let v: Vec<&str> = text.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+    let t = v[v.len().saturating_sub(lines)..].join(" | ");
+    let n = t.chars().count();
+    if n > max {
+        t.chars().skip(n - max).collect()
+    } else {
+        t
+    }
+}
+
+/// Run a program to completion (installs of the store). Returns its exit code
+/// and the tail of what it printed. All its output is appended to the store
+/// log, never shown.
+pub fn run_wait(argv: &[String], cwd: Option<&str>) -> Result<(i32, String), String> {
+    use std::io::{Read, Seek, SeekFrom, Write};
     if argv.is_empty() {
         return Err("empty command".to_string());
     }
@@ -265,14 +298,17 @@ pub fn run_wait(argv: &[String], cwd: Option<&str>) -> Result<i32, String> {
     if let Some(d) = cwd {
         cmd.current_dir(d);
     }
+    let path = util::log_path("store");
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(util::log_path("store"))
+        .open(&path)
         .ok();
+    let mut start = 0u64;
     match log.and_then(|f| f.try_clone().ok().map(|g| (f, g))) {
         Some((mut f, g)) => {
             let _ = writeln!(f, "$ {}", argv.join(" "));
+            start = f.metadata().map(|m| m.len()).unwrap_or(0);
             cmd.stdout(f).stderr(g);
         }
         None => {
@@ -282,7 +318,15 @@ pub fn run_wait(argv: &[String], cwd: Option<&str>) -> Result<i32, String> {
     let st = cmd
         .status()
         .map_err(|e| format!("cannot run {}: {}", argv[0], e))?;
-    Ok(st.code().unwrap_or(-1))
+    let mut out = String::new();
+    if let Ok(mut f) = std::fs::File::open(&path) {
+        if f.seek(SeekFrom::Start(start)).is_ok() {
+            let mut bytes = Vec::new();
+            let _ = f.read_to_end(&mut bytes);
+            out = String::from_utf8_lossy(&bytes).into_owned();
+        }
+    }
+    Ok((st.code().unwrap_or(-1), tail_of(&out, 3, 240)))
 }
 
 /// Run a program detached (own process group), reaping it in a thread.
@@ -306,5 +350,25 @@ pub fn spawn_local(argv: &[String], cwd: Option<&str>) {
             });
         }
         Err(e) => klog!("[Panel] cannot run {}: {}", argv[0], e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn store_command_is_recognised() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(is_store_command(&v(&["kyanite-desktop", "store"])));
+        assert!(!is_store_command(&v(&["kyanite-desktop", "next"])));
+        assert!(!is_store_command(&v(&["kyanite-desktop"])));
+    }
+
+    #[test]
+    fn tail_keeps_the_last_lines() {
+        assert_eq!(tail_of("a\n\nb\nc\nd\n", 2, 100), "c | d");
+        assert_eq!(tail_of("", 3, 10), "");
+        assert_eq!(tail_of("0123456789", 1, 4), "6789");
     }
 }

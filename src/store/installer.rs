@@ -8,12 +8,15 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use super::catalog::{Backend, Entry, Step};
 use crate::{agent, apps, util};
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum State {
+    /// Queued behind another install, or the package manager is busy.
+    Waiting(String),
     Running {
         step: usize,
         total: usize,
@@ -22,6 +25,23 @@ pub enum State {
     Done,
     Failed(String),
 }
+
+/// What the thread of an install tells the window.
+pub enum Progress {
+    Step(usize, usize, String),
+    Waiting(String),
+}
+
+/// Install or remove.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Install,
+    Uninstall,
+}
+
+/// Only one package operation runs at a time (kpkg and apt refuse parallel
+/// ones: they hold a lock). The others wait here, in order of arrival.
+static QUEUE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// State of the installs, by entry id. Shared with the install threads.
 pub type Jobs = Arc<Mutex<HashMap<&'static str, State>>>;
@@ -37,10 +57,15 @@ pub fn snapshot(jobs: &Jobs) -> HashMap<&'static str, State> {
     jobs.lock().map(|g| g.clone()).unwrap_or_default()
 }
 
+/// Is any install running or waiting? (the spinner has to keep turning)
 pub fn any_running(jobs: &Jobs) -> bool {
     jobs.lock()
-        .map(|g| g.values().any(|s| matches!(s, State::Running { .. })))
+        .map(|g| g.values().any(is_active))
         .unwrap_or(false)
+}
+
+pub fn is_active(s: &State) -> bool {
+    matches!(s, State::Running { .. } | State::Waiting(_))
 }
 
 // ------------------------------------------------------------
@@ -141,19 +166,6 @@ pub fn short_version(v: &str) -> String {
 // Running programs
 // ------------------------------------------------------------
 
-/// Last lines of the store log, for the error message.
-fn log_tail(lines: usize) -> String {
-    let s = std::fs::read_to_string(util::log_path("store")).unwrap_or_default();
-    let v: Vec<&str> = s.lines().filter(|l| !l.trim().is_empty()).collect();
-    let from = v.len().saturating_sub(lines);
-    let t = v[from..].join(" | ");
-    if t.chars().count() > 240 {
-        t.chars().skip(t.chars().count() - 240).collect()
-    } else {
-        t
-    }
-}
-
 /// `~/x` and `{home}` -> the home folder.
 pub fn expand(s: &str) -> String {
     util::expand_tilde(s).replace("{home}", &util::home())
@@ -174,35 +186,83 @@ pub fn exec(argv: &[String], root: bool) -> Result<(), String> {
         None => apps::run_wait(&argv, None),
     };
     match r {
-        Ok(0) => Ok(()),
-        Ok(code) => {
-            let tail = log_tail(3);
-            Err(format!(
-                "{} failed (exit {}){}",
-                argv.iter()
-                    .find(|a| !a.starts_with('-') && *a != "sudo")
-                    .map(|s| s.as_str())
-                    .unwrap_or("command"),
-                code,
-                if tail.is_empty() {
-                    String::new()
-                } else {
-                    format!(": {}", tail)
-                }
-            ))
-        }
+        Ok((0, _)) => Ok(()),
+        Ok((code, tail)) => Err(format!(
+            "{} failed (exit {}){}",
+            argv.iter()
+                .find(|a| !a.starts_with('-') && *a != "sudo")
+                .map(|s| s.as_str())
+                .unwrap_or("command"),
+            code,
+            if tail.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", tail)
+            }
+        )),
         Err(e) => Err(e),
     }
 }
+
+/// Does this error say that another package manager holds the lock?
+pub fn is_busy(msg: &str) -> bool {
+    let m = msg.to_lowercase();
+    [
+        "another kpkg operation",
+        "cannot acquire lock",
+        "could not get lock",
+        "unable to acquire the dpkg frontend lock",
+        "unable to lock",
+        "is another process using it",
+    ]
+    .iter()
+    .any(|p| m.contains(p))
+}
+
+/// Call `f` again (every `delay`, at most `tries` times) while it fails
+/// because the package manager is busy. `note(true)` is called before each
+/// wait and `note(false)` before each new attempt.
+pub fn retry_busy<F>(
+    mut f: F,
+    note: &mut dyn FnMut(bool),
+    tries: u32,
+    delay: Duration,
+) -> Result<(), String>
+where
+    F: FnMut() -> Result<(), String>,
+{
+    let mut n = 0;
+    loop {
+        match f() {
+            Err(e) if is_busy(&e) && n < tries => {
+                n += 1;
+                note(true);
+                std::thread::sleep(delay);
+                note(false);
+            }
+            Err(e) if is_busy(&e) => {
+                return Err(format!("The package manager stayed busy for too long: {}", e))
+            }
+            r => return r,
+        }
+    }
+}
+
+const BUSY_TRIES: u32 = 200;
+const BUSY_DELAY: Duration = Duration::from_secs(3);
 
 fn strs(a: &[&str]) -> Vec<String> {
     a.iter().map(|s| expand(s)).collect()
 }
 
-fn update(backend: Backend) -> Result<(), String> {
+fn pm(argv: Vec<String>, note: &mut dyn FnMut(bool)) -> Result<(), String> {
+    retry_busy(|| exec(&argv, true), note, BUSY_TRIES, BUSY_DELAY)
+}
+
+fn update(backend: Backend, note: &mut dyn FnMut(bool)) -> Result<(), String> {
     match backend {
-        Backend::Apt => exec(&strs(&["apt-get", "update"]), true),
-        Backend::Kpkg => exec(&strs(&["kpkg", "update"]), true),
+        Backend::Apt => pm(strs(&["apt-get", "update"]), note),
+        Backend::Kpkg => pm(strs(&["kpkg", "update"]), note),
     }
 }
 
@@ -222,14 +282,24 @@ fn install_argv(backend: Backend, pkgs: &[&str]) -> Vec<String> {
     argv
 }
 
-fn install(backend: Backend, pkgs: &[&str]) -> Result<(), String> {
+fn install(backend: Backend, pkgs: &[&str], note: &mut dyn FnMut(bool)) -> Result<(), String> {
     let argv = install_argv(backend, pkgs);
-    if exec(&argv, true).is_ok() {
+    if pm(argv.clone(), note).is_ok() {
         return Ok(());
     }
     // like deps.rs: a stale package index is the usual reason, refresh and retry once
-    let _ = update(backend);
-    exec(&argv, true)
+    let _ = update(backend, note);
+    pm(argv, note)
+}
+
+fn remove(backend: Backend, pkgs: &[&str], note: &mut dyn FnMut(bool)) -> Result<(), String> {
+    let mut argv: Vec<String> = Vec::new();
+    match backend {
+        Backend::Apt => argv.extend(strs(&["apt-get", "remove", "-y"])),
+        Backend::Kpkg => argv.extend(strs(&["kpkg", "del"])),
+    }
+    argv.extend(pkgs.iter().map(|s| s.to_string()));
+    pm(argv, note)
 }
 
 // ------------------------------------------------------------
@@ -259,6 +329,29 @@ pub fn write_file(path: &str, content: &str) -> Result<(), String> {
     std::fs::write(path, content).map_err(|e| format!("cannot write {}: {}", path, e))
 }
 
+/// Delete `path` (`~/...`) if it is inside `home`. Anything else is refused,
+/// so that a wrong recipe can never remove more than the user's own files.
+pub fn remove_path_in(home: &str, path: &str) -> Result<(), String> {
+    let home = home.trim_end_matches('/');
+    let full = match path.strip_prefix("~/") {
+        Some(rest) => format!("{}/{}", home, rest),
+        None => return Err(format!("refusing to remove {}", path)),
+    };
+    let rel = &full[home.len() + 1..];
+    if home.is_empty()
+        || rel.is_empty()
+        || rel.split('/').any(|c| c == ".." || c == ".")
+    {
+        return Err(format!("refusing to remove {}", path));
+    }
+    let p = Path::new(&full);
+    match std::fs::symlink_metadata(p) {
+        Err(_) => Ok(()), // already gone
+        Ok(m) if m.is_dir() => std::fs::remove_dir_all(p).map_err(|e| format!("cannot remove {}: {}", full, e)),
+        Ok(_) => std::fs::remove_file(p).map_err(|e| format!("cannot remove {}: {}", full, e)),
+    }
+}
+
 /// URL for this CPU out of a `(arch, url)` list.
 pub fn pick_url(urls: &[(&'static str, &'static str)], arch: &str) -> Option<&'static str> {
     urls.iter()
@@ -267,18 +360,20 @@ pub fn pick_url(urls: &[(&'static str, &'static str)], arch: &str) -> Option<&'s
         .map(|(_, u)| *u)
 }
 
-fn run_step(backend: Backend, step: &Step) -> Result<(), String> {
+fn run_step(backend: Backend, step: &Step, note: &mut dyn FnMut(bool)) -> Result<(), String> {
     match step {
-        Step::Update => update(backend),
-        Step::Install(p) => install(backend, p),
+        Step::Update => update(backend, note),
+        Step::Install(p) => install(backend, p, note),
+        Step::Remove(p) => remove(backend, p, note),
+        Step::RemovePath(p) => remove_path_in(&util::home(), p),
         Step::Run(a) => exec(&strs(a), false),
-        Step::RunRoot(a) => exec(&strs(a), true),
+        Step::RunRoot(a) => pm(strs(a), note),
         Step::Download { urls, dest } => {
             let url = pick_url(urls, std::env::consts::ARCH)
                 .ok_or_else(|| format!("No download for {}", std::env::consts::ARCH))?;
             if !have_in_rootfs("curl") {
-                update(backend)?;
-                install(backend, &["curl", "ca-certificates"])?;
+                update(backend, note)?;
+                install(backend, &["curl", "ca-certificates"], note)?;
             }
             let dest = expand(dest);
             if let Some(dir) = Path::new(&dest).parent() {
@@ -287,7 +382,7 @@ fn run_step(backend: Backend, step: &Step) -> Result<(), String> {
             exec(
                 &[
                     "curl".to_string(),
-                    "-fL".to_string(),
+                    "-fsSL".to_string(),
                     "--retry".to_string(),
                     "3".to_string(),
                     "-o".to_string(),
@@ -309,7 +404,7 @@ fn run_step(backend: Backend, step: &Step) -> Result<(), String> {
             write_file(&expand(path), &expand(content))
         }
         Step::Optional(inner) => {
-            if let Err(e) = run_step(backend, inner) {
+            if let Err(e) = run_step(backend, inner, note) {
                 klog!("[Store] optional step failed (ignored): {}", e);
             }
             Ok(())
@@ -440,18 +535,28 @@ pub fn gtk_fixup(backend: Backend) {
     klog!("[Store] gtk-fixup: done");
 }
 
-/// Run all the steps of an entry. `progress(step, total, label)` is called
-/// before each one.
-pub fn run_all(
+/// Run `steps` in order, stopping at the first failure. `progress` is called
+/// before each step and whenever the package manager makes us wait.
+pub fn run_steps(
     entry: &Entry,
+    steps: &[Step],
     backend: Backend,
-    progress: &mut dyn FnMut(usize, usize, String),
+    progress: &mut dyn FnMut(Progress),
 ) -> Result<(), String> {
-    entry.available(Some(backend))?;
-    let total = entry.steps.len();
-    for (i, step) in entry.steps.iter().enumerate() {
-        progress(i, total, step.label());
-        run_step(backend, step).map_err(|e| {
+    let total = steps.len();
+    for (i, step) in steps.iter().enumerate() {
+        let label = step.label();
+        progress(Progress::Step(i, total, label.clone()));
+        let mut note = |waiting: bool| {
+            if waiting {
+                progress(Progress::Waiting(
+                    "Waiting for another package operation to finish".to_string(),
+                ));
+            } else {
+                progress(Progress::Step(i, total, label.clone()));
+            }
+        };
+        run_step(backend, step, &mut note).map_err(|e| {
             klog!("[Store] {}: step {} failed: {}", entry.id, i + 1, e);
             e
         })?;
@@ -459,49 +564,73 @@ pub fn run_all(
     Ok(())
 }
 
-/// Install an entry in a background thread.
-pub fn start(entry: &'static Entry, backend: Backend, jobs: &Jobs, notify: Notify) {
+/// Install an entry (all the steps of its recipe).
+pub fn run_all(
+    entry: &Entry,
+    backend: Backend,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<(), String> {
+    entry.available(Some(backend))?;
+    run_steps(entry, entry.steps, backend, progress)
+}
+
+/// Install or remove an entry in a background thread. If another one is in
+/// progress it waits for its turn (state `Waiting`).
+pub fn start(entry: &'static Entry, backend: Backend, mode: Mode, jobs: &Jobs, notify: Notify) {
     {
         let mut g = match jobs.lock() {
             Ok(g) => g,
             Err(_) => return,
         };
-        if matches!(g.get(entry.id), Some(State::Running { .. })) {
+        if g.get(entry.id).map_or(false, is_active) {
             return;
         }
-        g.insert(
-            entry.id,
-            State::Running {
-                step: 0,
-                total: entry.steps.len(),
-                label: "Starting".to_string(),
-            },
-        );
+        g.insert(entry.id, State::Waiting("Starting".to_string()));
     }
     notify();
     let jobs = Arc::clone(jobs);
     std::thread::spawn(move || {
-        klog!("[Store] installing {} with {}", entry.id, backend.name());
-        let j2 = Arc::clone(&jobs);
-        let n2 = Arc::clone(&notify);
-        let mut progress = move |step: usize, total: usize, label: String| {
-            if let Ok(mut g) = j2.lock() {
-                g.insert(entry.id, State::Running { step, total, label });
+        let set = |st: State| {
+            if let Ok(mut g) = jobs.lock() {
+                g.insert(entry.id, st);
             }
-            n2();
+            notify();
         };
-        let result = run_all(entry, backend, &mut progress);
-        let state = match result {
+        // wait for our turn
+        let _turn = match QUEUE.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                set(State::Waiting("Waiting for other installs to finish".to_string()));
+                QUEUE.lock().unwrap_or_else(|e| e.into_inner())
+            }
+        };
+        klog!(
+            "[Store] {} {} with {}",
+            if mode == Mode::Install { "installing" } else { "removing" },
+            entry.id,
+            backend.name()
+        );
+        let steps = if mode == Mode::Install { entry.steps } else { entry.uninstall };
+        let mut progress = |p: Progress| {
+            set(match p {
+                Progress::Step(step, total, label) => State::Running { step, total, label },
+                Progress::Waiting(m) => State::Waiting(m),
+            })
+        };
+        progress(Progress::Step(0, steps.len(), "Starting".to_string()));
+        let result = if mode == Mode::Install {
+            run_all(entry, backend, &mut progress)
+        } else {
+            run_steps(entry, steps, backend, &mut progress)
+        };
+        match result {
             Ok(()) => {
-                klog!("[Store] {} installed", entry.id);
-                State::Done
+                klog!("[Store] {} done", entry.id);
+                set(State::Done)
             }
-            Err(e) => State::Failed(e),
-        };
-        if let Ok(mut g) = jobs.lock() {
-            g.insert(entry.id, state);
+            Err(e) => set(State::Failed(e)),
         }
-        notify();
     });
 }
 
@@ -636,9 +765,14 @@ mod tests {
                 Step::Optional(&Step::Run(&["/nonexistent/prog"])),
                 Step::Run(&["true"]),
             ],
+            uninstall: &[],
         };
         let mut seen = Vec::new();
-        let r = run_all(&E, Backend::Apt, &mut |i, n, _| seen.push((i, n)));
+        let r = run_all(&E, Backend::Apt, &mut |p| {
+            if let Progress::Step(i, n, _) = p {
+                seen.push((i, n))
+            }
+        });
         assert!(r.is_ok(), "{:?}", r);
         assert_eq!(seen.len(), 4);
     }
@@ -686,9 +820,14 @@ mod tests {
                 Step::Run(&["false"]),
                 Step::Run(&["true"]),
             ],
+            uninstall: &[],
         };
         let mut seen = Vec::new();
-        let r = run_all(&E, Backend::Apt, &mut |i, n, _| seen.push((i, n)));
+        let r = run_all(&E, Backend::Apt, &mut |p| {
+            if let Progress::Step(i, n, _) = p {
+                seen.push((i, n))
+            }
+        });
         assert!(r.is_err());
         assert_eq!(seen, [(0, 3), (1, 3)]);
     }
@@ -701,5 +840,146 @@ mod tests {
         assert!(chrome.available(None).is_err());
         let ff = ENTRIES.iter().find(|e| e.id == "firefox-esr").unwrap();
         assert!(ff.available(Some(Backend::Kpkg)).is_ok());
+    }
+
+    #[test]
+    fn busy_detection_matches_kpkg_and_apt_messages() {
+        assert!(is_busy("kpkg failed (exit 1): cannot acquire lock /var/lib/kpkg/lock: another kpkg operation may be running (Resource temporarily unavailable)"));
+        assert!(is_busy("E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 12"));
+        assert!(!is_busy("kpkg failed (exit 1): package scite not found"));
+        assert!(!is_busy(""));
+    }
+
+    #[test]
+    fn retry_busy_waits_then_succeeds() {
+        let mut calls = 0;
+        let mut notes: Vec<bool> = Vec::new();
+        let r = retry_busy(
+            || {
+                calls += 1;
+                if calls < 3 {
+                    Err("cannot acquire lock x: another kpkg operation may be running".to_string())
+                } else {
+                    Ok(())
+                }
+            },
+            &mut |w| notes.push(w),
+            10,
+            Duration::from_millis(1),
+        );
+        assert!(r.is_ok());
+        assert_eq!(calls, 3);
+        assert_eq!(notes, [true, false, true, false]);
+    }
+
+    #[test]
+    fn retry_busy_does_not_retry_other_errors_and_gives_up() {
+        let mut calls = 0;
+        let r = retry_busy(
+            || {
+                calls += 1;
+                Err("kpkg failed (exit 1): no such package".to_string())
+            },
+            &mut |_| {},
+            10,
+            Duration::from_millis(1),
+        );
+        assert!(r.is_err());
+        assert_eq!(calls, 1);
+        let mut calls = 0;
+        let r = retry_busy(
+            || {
+                calls += 1;
+                Err("another kpkg operation may be running".to_string())
+            },
+            &mut |_| {},
+            3,
+            Duration::from_millis(1),
+        );
+        assert_eq!(calls, 4);
+        assert!(r.unwrap_err().contains("too long"));
+    }
+
+    #[test]
+    fn remove_path_is_confined_to_home() {
+        let home = tmp("rm");
+        std::fs::create_dir_all(format!("{}/BurpSuite/sub", home)).unwrap();
+        std::fs::write(format!("{}/BurpSuite/sub/f", home), "x").unwrap();
+        std::fs::write(format!("{}/keep", home), "x").unwrap();
+        assert!(remove_path_in(&home, "~/BurpSuite").is_ok());
+        assert!(!Path::new(&format!("{}/BurpSuite", home)).exists());
+        assert!(remove_path_in(&home, "~/BurpSuite").is_ok()); // already gone
+        for bad in ["/etc/passwd", "~/", "~", "~/../x", "~/a/../../x", "relative", "~/."] {
+            assert!(remove_path_in(&home, bad).is_err(), "{}", bad);
+        }
+        assert!(Path::new(&format!("{}/keep", home)).exists());
+    }
+
+    #[test]
+    fn installs_run_one_at_a_time_in_order() {
+        use super::super::catalog::Entry;
+        static A: Entry = Entry {
+            id: "qa",
+            icon: &[],
+            name: "a",
+            summary: "",
+            category: "Internet",
+            desktop: "a.desktop",
+            package: "",
+            version_hint: "",
+            backends: &[Backend::Apt, Backend::Kpkg],
+            arches: &[],
+            steps: &[Step::Run(&["sleep", "0.4"])],
+            uninstall: &[Step::Run(&["true"])],
+        };
+        static B: Entry = Entry {
+            id: "qb",
+            icon: &[],
+            name: "b",
+            summary: "",
+            category: "Internet",
+            desktop: "b.desktop",
+            package: "",
+            version_hint: "",
+            backends: &[Backend::Apt, Backend::Kpkg],
+            arches: &[],
+            steps: &[Step::Run(&["true"])],
+            uninstall: &[Step::Run(&["true"])],
+        };
+        let jobs = new_jobs();
+        let n: Notify = Arc::new(|| {});
+        start(&A, Backend::Apt, Mode::Install, &jobs, Arc::clone(&n));
+        std::thread::sleep(Duration::from_millis(100));
+        start(&B, Backend::Apt, Mode::Install, &jobs, Arc::clone(&n));
+        std::thread::sleep(Duration::from_millis(100));
+        let snap = snapshot(&jobs);
+        assert!(matches!(snap.get("qa"), Some(State::Running { .. })), "{:?}", snap);
+        assert!(matches!(snap.get("qb"), Some(State::Waiting(m)) if m.contains("Waiting for other installs")), "{:?}", snap);
+        // the same one cannot be started twice
+        start(&B, Backend::Apt, Mode::Install, &jobs, Arc::clone(&n));
+        for _ in 0..100 {
+            if !any_running(&jobs) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let snap = snapshot(&jobs);
+        assert_eq!(snap.get("qa"), Some(&State::Done));
+        assert_eq!(snap.get("qb"), Some(&State::Done));
+        // uninstall uses the other recipe
+        start(&A, Backend::Apt, Mode::Uninstall, &jobs, n);
+        for _ in 0..100 {
+            if !any_running(&jobs) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(snapshot(&jobs).get("qa"), Some(&State::Done));
+    }
+
+    #[test]
+    fn output_tail_is_reported_in_errors() {
+        let e = exec(&["sh".to_string(), "-c".to_string(), "echo oops-from-test >&2; exit 3".to_string()], false).unwrap_err();
+        assert!(e.contains("exit 3") && e.contains("oops-from-test"), "{}", e);
     }
 }

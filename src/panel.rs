@@ -41,6 +41,7 @@ x11rb::atom_manager! {
         KYANITE_PANEL_TICK,
         KYANITE_DESK_CHANGED,
         KYANITE_STORE_CHANGED,
+        KYANITE_STORE_OPEN,
         WM_PROTOCOLS,
         WM_DELETE_WINDOW,
         _XROOTPMAP_ID,
@@ -848,6 +849,10 @@ impl Panel {
                 if e.type_ == self.atoms.KYANITE_STORE_CHANGED {
                     self.store_changed();
                 }
+                // `kyanite-desktop store` (launcher of the store): open the window.
+                if e.type_ == self.atoms.KYANITE_STORE_OPEN {
+                    self.store_open();
+                }
                 // The window manager asks the file manager to close.
                 if e.type_ == self.atoms.WM_PROTOCOLS
                     && e.data.as_data32()[0] == self.atoms.WM_DELETE_WINDOW
@@ -993,6 +998,22 @@ fn find_keycode(conn: &RustConnection, setup: &Setup, keysym: u32) -> u8 {
     9
 }
 
+/// `kyanite-desktop store`: ask the running panel to open the Kyanite Store.
+pub fn ask_store_open() -> Result<(), Box<dyn Error>> {
+    let (conn, _) = crate::xconn::connect()?;
+    let atoms = Atoms::new(&conn)?.reply()?;
+    let owner = conn.get_selection_owner(atoms.KYANITE_PANEL)?.reply()?.owner;
+    if owner == 0 {
+        return Err("the Kyanite panel is not running".into());
+    }
+    let ev = ClientMessageEvent::new(32, owner, atoms.KYANITE_STORE_OPEN, [0u32; 5]);
+    conn.send_event(false, owner, EventMask::NO_EVENT, ev)?;
+    conn.flush()?;
+    // a round trip: the request is processed before this process exits
+    conn.get_input_focus()?.reply()?;
+    Ok(())
+}
+
 pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
     let (conn, screen_num) = crate::xconn::connect()?;
     let conn = Arc::new(conn);
@@ -1081,6 +1102,17 @@ pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
                 break;
             }
         });
+    }
+
+    // `kyanite-desktop store` launched from a pinned icon, the desktop or a menu.
+    {
+        let conn2 = Arc::clone(&conn);
+        let atom = atoms.KYANITE_STORE_OPEN;
+        crate::apps::set_store_opener(Box::new(move || {
+            let ev = ClientMessageEvent::new(32, tick_win, atom, [0u32; 5]);
+            let _ = conn2.send_event(false, tick_win, EventMask::NO_EVENT, ev);
+            let _ = conn2.flush();
+        }));
     }
 
     // Look for changes in the desktop folder every 2 seconds (cheap: one stat).

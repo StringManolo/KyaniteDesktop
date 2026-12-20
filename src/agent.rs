@@ -65,12 +65,12 @@ pub fn configured() -> bool {
 /// Ask the agent to run `argv` and wait for it (installs of the store).
 /// `None`: no agent configured or reachable (the caller runs it locally);
 /// otherwise the exit code of the program, as seen inside the rootfs.
-pub fn exec(argv: &[String], cwd: Option<&str>) -> Option<Result<i32, String>> {
+pub fn exec(argv: &[String], cwd: Option<&str>) -> Option<Result<(i32, String), String>> {
     let path = AGENT.get()?;
     exec_at(path, argv, cwd)
 }
 
-fn exec_at(path: &str, argv: &[String], cwd: Option<&str>) -> Option<Result<i32, String>> {
+fn exec_at(path: &str, argv: &[String], cwd: Option<&str>) -> Option<Result<(i32, String), String>> {
     let mut s = UnixStream::connect(path).ok()?;
     let mut line = String::from("EXEC\t");
     line.push_str(&to_guest(cwd.unwrap_or("")));
@@ -88,7 +88,14 @@ fn exec_at(path: &str, argv: &[String], cwd: Option<&str>) -> Option<Result<i32,
     }
     let mut p = reply.trim_end_matches('\n').split('\t');
     match (p.next(), p.next()) {
-        (Some("EXIT"), Some(code)) => Some(code.parse().map_err(|_| "bad reply from the agent".to_string())),
+        (Some("EXIT"), Some(code)) => {
+            let tail = p.next().unwrap_or("").to_string();
+            Some(
+                code.parse()
+                    .map(|c| (c, tail))
+                    .map_err(|_| "bad reply from the agent".to_string()),
+            )
+        }
         (Some("ERR"), Some(msg)) => Some(Err(msg.to_string())),
         _ => Some(Err("bad reply from the agent".to_string())),
     }
@@ -124,7 +131,11 @@ pub fn serve(path: &str) -> Result<(), String> {
             } else {
                 // run to completion, then report the exit code
                 let reply = match apps::run_wait(&argv, cwd.as_deref()) {
-                    Ok(code) => format!("EXIT\t{}\n", code),
+                    Ok((code, tail)) => format!(
+                        "EXIT\t{}\t{}\n",
+                        code,
+                        tail.replace(|c: char| c == '\t' || c == '\n', " ")
+                    ),
                     Err(e) => format!("ERR\t{}\n", e.replace(|c: char| c == '\t' || c == '\n', " ")),
                 };
                 let _ = (&s).write_all(reply.as_bytes());

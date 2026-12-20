@@ -16,7 +16,7 @@ use x11rb::wrapper::ConnectionExt as _;
 use super::Panel;
 use crate::apps;
 use crate::store::catalog::ENTRIES;
-use crate::store::installer::{self, State};
+use crate::store::installer::{self, Mode};
 use crate::store::{Hit, Store};
 use crate::textedit as te;
 use crate::xfmt;
@@ -117,7 +117,7 @@ impl Panel {
         if let Some(s) = self.store.as_mut() {
             s.was_running = snap
                 .iter()
-                .filter(|(_, st)| matches!(st, State::Running { .. }))
+                .filter(|(_, st)| installer::is_active(st))
                 .map(|(id, _)| *id)
                 .collect();
         }
@@ -151,7 +151,7 @@ impl Panel {
         if let Some(s) = self.store.as_mut() {
             let running: HashSet<&'static str> = snap
                 .iter()
-                .filter(|(_, st)| matches!(st, State::Running { .. }))
+                .filter(|(_, st)| installer::is_active(st))
                 .map(|(id, _)| *id)
                 .collect();
             finished = s.was_running.iter().any(|id| !running.contains(id));
@@ -205,7 +205,7 @@ impl Panel {
         })
     }
 
-    fn store_install(&mut self, ei: usize) {
+    fn store_run(&mut self, ei: usize, mode: Mode) {
         let backend = match self.store.as_ref().and_then(|s| s.backend) {
             Some(b) => b,
             None => return,
@@ -214,11 +214,11 @@ impl Panel {
             Some(e) => e,
             None => return,
         };
-        if entry.available(Some(backend)).is_err() {
+        if mode == Mode::Install && entry.available(Some(backend)).is_err() {
             return;
         }
         let notify = self.store_notifier();
-        installer::start(entry, backend, &self.store_jobs, notify);
+        installer::start(entry, backend, mode, &self.store_jobs, notify);
         self.store_note_running();
         self.store_ensure_ticker();
         self.store_redraw();
@@ -306,6 +306,15 @@ impl Panel {
         match button {
             1 => {
                 let hit = self.store.as_ref().and_then(|s| s.hit_at(x, y));
+                // Uninstall asks for a second click; any other click cancels it.
+                let mut was_confirm = None;
+                if let Some(s) = self.store.as_mut() {
+                    if !matches!(hit, Some(Hit::Uninstall(_))) {
+                        s.confirm = None;
+                    } else {
+                        was_confirm = s.confirm;
+                    }
+                }
                 match hit {
                     Some(Hit::Tab(i)) => {
                         if let Some(s) = self.store.as_mut() {
@@ -313,7 +322,26 @@ impl Panel {
                         }
                         self.store_redraw();
                     }
-                    Some(Hit::Install(ei)) => self.store_install(ei),
+                    Some(Hit::Install(ei)) => self.store_run(ei, Mode::Install),
+                    Some(Hit::Uninstall(ei)) => {
+                        if was_confirm == Some(ei) {
+                            if let Some(s) = self.store.as_mut() {
+                                s.confirm = None;
+                            }
+                            self.store_run(ei, Mode::Uninstall);
+                        } else {
+                            if let Some(s) = self.store.as_mut() {
+                                s.confirm = Some(ei);
+                            }
+                            self.store_redraw();
+                        }
+                    }
+                    Some(Hit::ClearSearch) => {
+                        if let Some(s) = self.store.as_mut() {
+                            s.clear_query();
+                        }
+                        self.store_redraw();
+                    }
                     Some(Hit::Open(ei)) => self.store_open_app(ei),
                     Some(Hit::Desktop(ei)) => {
                         let path = self
@@ -325,7 +353,7 @@ impl Panel {
                             self.desk_add_shortcut(&p);
                         }
                     }
-                    None => {}
+                    None => self.store_redraw(),
                 }
             }
             4 | 5 => {
@@ -341,11 +369,29 @@ impl Panel {
 
     pub(super) fn store_key(&mut self, kc: u8, state: u16) {
         let sym = self.keysym(kc, state);
+        let ctrl = state & 0x4 != 0;
+        let alt = state & 0x8 != 0;
         match sym {
-            te::KS_ESCAPE => self.store_delete_request(),
+            te::KS_ESCAPE => {
+                // first Escape clears the search, the next one closes the window
+                if self.store.as_ref().map_or(false, |s| !s.query.is_empty()) {
+                    if let Some(s) = self.store.as_mut() {
+                        s.clear_query();
+                    }
+                    self.store_redraw();
+                } else {
+                    self.store_delete_request();
+                }
+            }
             te::KS_F5 => {
                 if let Some(s) = self.store.as_mut() {
                     s.rescan();
+                }
+                self.store_redraw();
+            }
+            te::KS_BACKSPACE => {
+                if let Some(s) = self.store.as_mut() {
+                    s.backspace();
                 }
                 self.store_redraw();
             }
@@ -356,7 +402,17 @@ impl Panel {
                 }
                 self.store_redraw();
             }
-            _ => {}
+            _ => {
+                if ctrl || alt {
+                    return;
+                }
+                if let Some(c) = te::keysym_char(sym) {
+                    if let Some(s) = self.store.as_mut() {
+                        s.type_char(c);
+                    }
+                    self.store_redraw();
+                }
+            }
         }
     }
 }

@@ -20,6 +20,7 @@ Commands:
   list | status       show wallpapers / session state
   agent               run the launch agent (inside the rootfs)
   deps                install Openbox with kpkg if missing (Kyanite only)
+  store               open the Kyanite Store (needs the panel running)
   stop                stop the desktop
 
 Options:
