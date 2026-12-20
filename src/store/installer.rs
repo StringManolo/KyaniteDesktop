@@ -443,6 +443,11 @@ mod tests {
                 e.category
             );
             assert!(e.desktop.ends_with(".desktop"));
+            assert!(
+                crate::logo::from_png(e.icon, 48).is_some(),
+                "{}: icon is not a valid PNG",
+                e.id
+            );
             assert!(!e.steps.is_empty());
             assert!(!e.backends.is_empty());
         }
@@ -490,6 +495,7 @@ mod tests {
         use super::super::catalog::{Entry, Step};
         static E: Entry = Entry {
             id: "t",
+            icon: &[],
             name: "t",
             summary: "",
             category: "Internet",

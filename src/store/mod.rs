@@ -338,7 +338,11 @@ impl Store {
 
         // icon
         let ic = self.icon_px;
-        let logo = self.icons.app(&st.icon, e.name, ic as usize);
+        let logo = if e.icon.is_empty() {
+            self.icons.app(&st.icon, e.name, ic as usize)
+        } else {
+            self.icons.embedded(e.id, e.icon, e.name, ic as usize)
+        };
         logo.blit(&mut self.cv, pad, cy - ic / 2);
 
         // right side: buttons / spinner / reason

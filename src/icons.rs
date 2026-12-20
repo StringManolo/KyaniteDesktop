@@ -256,6 +256,18 @@ impl Icons {
         l
     }
 
+    /// Icon compiled into the binary (the store); `key` identifies it in the cache.
+    /// Falls back to a tile with the first letter when `png` is empty or broken.
+    pub fn embedded(&mut self, key: &str, png: &[u8], name: &str, size: usize) -> Logo {
+        let key = format!("e\0{}\0{}", key, size);
+        if let Some(l) = self.map.get(&key) {
+            return l.clone();
+        }
+        let l = logo::from_png(png, size).unwrap_or_else(|| tile(name, size));
+        self.map.insert(key, l.clone());
+        l
+    }
+
     pub fn folder(&mut self, size: usize) -> Logo {
         let key = format!("d\0{}", size);
         if let Some(l) = self.map.get(&key) {

@@ -56,6 +56,9 @@ pub enum Step {
 pub struct Entry {
     /// Short unique id.
     pub id: &'static str,
+    /// PNG of the app (assets/store/<id>.png, compiled in), so the store shows the
+    /// real icon before the app is installed.
+    pub icon: &'static [u8],
     pub name: &'static str,
     pub summary: &'static str,
     /// One of `CATEGORIES` (not "All").
@@ -106,6 +109,7 @@ const BURP_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName
 pub static ENTRIES: &[Entry] = &[
     Entry {
         id: "scite",
+        icon: include_bytes!("../../assets/store/scite.png"),
         name: "SciTE",
         summary: "Fast, light text and code editor. Set as the default editor for text files.",
         category: "Development",
@@ -137,6 +141,7 @@ pub static ENTRIES: &[Entry] = &[
     },
     Entry {
         id: "firefox-esr",
+        icon: include_bytes!("../../assets/store/firefox-esr.png"),
         name: "Firefox ESR",
         summary: "The Firefox web browser, Extended Support Release from Debian.",
         category: "Internet",
@@ -149,6 +154,7 @@ pub static ENTRIES: &[Entry] = &[
     },
     Entry {
         id: "chromium",
+        icon: include_bytes!("../../assets/store/chromium.png"),
         name: "Chromium",
         summary: "Open source web browser (the base of Google Chrome).",
         category: "Internet",
@@ -169,6 +175,7 @@ pub static ENTRIES: &[Entry] = &[
     },
     Entry {
         id: "chrome",
+        icon: include_bytes!("../../assets/store/chrome.png"),
         name: "Google Chrome",
         summary: "Google's web browser. Downloaded from Google (64-bit Intel/AMD only).",
         category: "Internet",
@@ -198,6 +205,7 @@ pub static ENTRIES: &[Entry] = &[
     },
     Entry {
         id: "thunderbird",
+        icon: include_bytes!("../../assets/store/thunderbird.png"),
         name: "Thunderbird",
         summary: "Email, calendar and news client from Mozilla.",
         category: "Internet",
@@ -210,6 +218,7 @@ pub static ENTRIES: &[Entry] = &[
     },
     Entry {
         id: "geany",
+        icon: include_bytes!("../../assets/store/geany.png"),
         name: "Geany",
         summary: "Lightweight IDE with syntax highlighting, build and project support.",
         category: "Development",
@@ -222,6 +231,7 @@ pub static ENTRIES: &[Entry] = &[
     },
     Entry {
         id: "libreoffice",
+        icon: include_bytes!("../../assets/store/libreoffice.png"),
         name: "LibreOffice",
         summary: "Office suite: Writer (documents) and Calc (spreadsheets). Large download.",
         category: "Office",
@@ -237,6 +247,7 @@ pub static ENTRIES: &[Entry] = &[
     },
     Entry {
         id: "gimp",
+        icon: include_bytes!("../../assets/store/gimp.png"),
         name: "GIMP",
         summary: "Image editor for photos, drawing and graphics.",
         category: "Graphics",
@@ -249,6 +260,7 @@ pub static ENTRIES: &[Entry] = &[
     },
     Entry {
         id: "burpsuite",
+        icon: include_bytes!("../../assets/store/burpsuite.png"),
         name: "Burp Suite Community",
         summary: "Web application security testing proxy. Official installer from PortSwigger.",
         category: "Security",
