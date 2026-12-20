@@ -17,7 +17,7 @@ use crate::apps;
 use crate::config::Config;
 use crate::desk::{Desk, Item, Kind};
 use crate::deskfs;
-use crate::menus::{self, Act, MItem};
+use crate::menus::{self, Act, FileOp, MItem};
 use crate::util;
 use crate::xfmt;
 
@@ -38,10 +38,7 @@ pub(super) fn desk_dir(cfg: &Config) -> String {
 fn open_act(cfg: &Config, it: &Item) -> Act {
     match &it.kind {
         Kind::Launcher(argv) => Act::Run(argv.clone(), None),
-        Kind::Dir => {
-            let (argv, cwd) = menus::open_dir_cmd(cfg, &it.path);
-            Act::Run(argv, cwd)
-        }
+        Kind::Dir => menus::open_dir_act(cfg, &it.path),
         Kind::File => Act::Run(vec!["xdg-open".to_string(), it.path.clone()], None),
     }
 }
@@ -288,6 +285,7 @@ impl Panel {
     // --------------------------------------------------------
 
     pub(super) fn desk_rescan(&mut self) {
+        self.files_rescan();
         if let Some(mut d) = self.desk.take() {
             d.rescan(&self.cfg.terminal);
             self.desk = Some(d);
@@ -427,23 +425,44 @@ impl Panel {
                 let it = &d.items[i];
                 let mut v = vec![MItem::item("Open", open_act(&self.cfg, it))];
                 if matches!(it.kind, Kind::Launcher(_)) {
+                    if self.cfg.top {
+                        v.push(MItem::item("Pin to panel", Act::Pin(it.path.clone())));
+                    }
                     v.push(MItem::sep());
                     v.push(MItem::item(
                         "Remove from desktop",
                         Act::DeskRemove(it.path.clone()),
                     ));
+                } else {
+                    let p = it.path.clone();
+                    v.push(MItem::sep());
+                    v.push(MItem::item("Cut", Act::File(FileOp::Cut(p.clone()))));
+                    v.push(MItem::item("Copy", Act::File(FileOp::Copy(p.clone()))));
+                    v.push(MItem::sep());
+                    v.push(MItem::item("Rename", Act::File(FileOp::Rename(p.clone()))));
+                    v.push(MItem::item("Move to Trash", Act::File(FileOp::Trash(p))));
                 }
                 v
             }
-            None => vec![
-                MItem::item(
+            None => {
+                let mut v = vec![
+                    MItem::item("New Folder", Act::File(FileOp::NewFolder(d.dir.clone()))),
+                    MItem::item("New Text File", Act::File(FileOp::NewFile(d.dir.clone()))),
+                    MItem::sep(),
+                ];
+                if self.clip.is_some() {
+                    v.push(MItem::item("Paste", Act::File(FileOp::Paste(d.dir.clone()))));
+                    v.push(MItem::sep());
+                }
+                v.push(MItem::item(
                     "Open terminal here",
                     Act::Run(util::split_args(&self.cfg.terminal), Some(d.dir.clone())),
-                ),
-                MItem::item("Refresh", Act::DeskRefresh),
-                MItem::sep(),
-                MItem::sub("Wallpaper", menus::wallpaper_menu()),
-            ],
+                ));
+                v.push(MItem::item("Refresh", Act::DeskRefresh));
+                v.push(MItem::sep());
+                v.push(MItem::sub("Wallpaper", menus::wallpaper_menu()));
+                v
+            }
         }
     }
 

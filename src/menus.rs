@@ -15,6 +15,24 @@ pub enum TaskAct {
     MoveTo(u32, u32), // window, desktop
 }
 
+/// File operations (built-in file manager and desktop).
+#[derive(Clone)]
+pub enum FileOp {
+    Copy(String),
+    Cut(String),
+    Paste(String), // destination folder
+    Trash(String),
+    Rename(String),
+    NewFolder(String), // in this folder
+    NewFile(String),
+    DeleteForever(String),
+    Restore(String),
+    EmptyTrash,
+    OpenDir(String), // in the built-in file manager
+    ToggleHidden,
+    Refresh,
+}
+
 #[derive(Clone)]
 pub enum Act {
     None,
@@ -24,6 +42,10 @@ pub enum Act {
     AddToDesktop(String),  // .desktop file to copy to the desktop folder
     DeskRemove(String),    // shortcut on the desktop to delete
     DeskRefresh,
+    File(FileOp),
+    Pin(String),         // .desktop file to pin to the top bar
+    Unpin(String),       // pinned .desktop file to remove from the top bar
+    PinMove(String, i32), // pinned .desktop file, places to move (negative: left)
 }
 
 #[derive(Clone)]
@@ -109,14 +131,17 @@ pub fn applications(cfg: &Config) -> Vec<MItem> {
             .iter()
             .map(|a| {
                 let it = MItem::item(&a.name, Act::Run(a.command(&cfg.terminal), None));
+                let mut ctx = Vec::new();
+                if cfg.top {
+                    ctx.push(MItem::item("Pin to panel", Act::Pin(a.file.clone())));
+                }
                 if cfg.desktop_icons {
-                    it.with_ctx(vec![MItem::item(
+                    ctx.push(MItem::item(
                         "Add to desktop",
                         Act::AddToDesktop(a.file.clone()),
-                    )])
-                } else {
-                    it
+                    ));
                 }
+                it.with_ctx(ctx)
             })
             .collect();
         items.push(MItem::sub(label, subs));
@@ -124,23 +149,25 @@ pub fn applications(cfg: &Config) -> Vec<MItem> {
     items
 }
 
-/// Command that opens a folder: the configured file manager, or a terminal in
-/// the folder. Returns the argv and the working directory.
-pub fn open_dir_cmd(cfg: &Config, path: &str) -> (Vec<String>, Option<String>) {
-    let fm = util::split_args(&cfg.file_manager);
-    if fm.is_empty() {
-        (util::split_args(&cfg.terminal), Some(path.to_string()))
+/// What opening a folder does: `file_manager` empty or "builtin" = the
+/// built-in file manager, "terminal" = a terminal in the folder, anything
+/// else = that command with the folder as its argument.
+pub fn open_dir_act(cfg: &Config, path: &str) -> Act {
+    let fm = cfg.file_manager.trim();
+    if fm.is_empty() || fm.eq_ignore_ascii_case("builtin") {
+        Act::File(FileOp::OpenDir(path.to_string()))
+    } else if fm.eq_ignore_ascii_case("terminal") {
+        Act::Run(util::split_args(&cfg.terminal), Some(path.to_string()))
     } else {
-        let mut argv = fm;
+        let mut argv = util::split_args(fm);
         argv.push(path.to_string());
-        (argv, None)
+        Act::Run(argv, None)
     }
 }
 
-/// Open a folder: with the configured file manager, or a terminal in it.
+/// Open a folder (see `open_dir_act`).
 fn open_dir(cfg: &Config, label: &str, path: &str) -> MItem {
-    let (argv, cwd) = open_dir_cmd(cfg, path);
-    MItem::item(label, Act::Run(argv, cwd))
+    MItem::item(label, open_dir_act(cfg, path))
 }
 
 pub fn places(cfg: &Config) -> Vec<MItem> {
@@ -179,6 +206,22 @@ pub fn system() -> Vec<MItem> {
         ctl("Reload desktop", &["reload"]),
         ctl("Quit desktop", &["stop"]),
     ]
+}
+
+/// Right-click menu of a pinned icon of the top bar.
+pub fn pin_menu(path: &str, can_left: bool, can_right: bool) -> Vec<MItem> {
+    let mut v = Vec::new();
+    if can_left {
+        v.push(MItem::item("Move left", Act::PinMove(path.to_string(), -1)));
+    }
+    if can_right {
+        v.push(MItem::item("Move right", Act::PinMove(path.to_string(), 1)));
+    }
+    if !v.is_empty() {
+        v.push(MItem::sep());
+    }
+    v.push(MItem::item("Unpin from panel", Act::Unpin(path.to_string())));
+    v
 }
 
 /// Right-click menu of a taskbar button.

@@ -48,13 +48,13 @@ pub fn desktop_dir(configured: &str, home: &str, user_dirs: Option<&str>) -> Str
     format!("{}/Desktop", home)
 }
 
-/// Visible entries of the desktop folder: folders first, then by name.
-pub fn list(dir: &str) -> Vec<Entry> {
+/// Entries of a folder (hidden ones only when asked): folders first, then by name.
+pub fn list(dir: &str, hidden: bool) -> Vec<Entry> {
     let mut v = Vec::new();
     if let Ok(rd) = fs::read_dir(dir) {
         for e in rd.flatten() {
             let file = e.file_name().to_string_lossy().into_owned();
-            if file.starts_with('.') {
+            if !hidden && file.starts_with('.') {
                 continue;
             }
             let path = format!("{}/{}", dir.trim_end_matches('/'), file);
@@ -281,8 +281,10 @@ mod tests {
         fs::write(format!("{}/b.txt", d), "").unwrap();
         fs::write(format!("{}/A.txt", d), "").unwrap();
         fs::write(format!("{}/.hidden", d), "").unwrap();
-        let names: Vec<String> = list(&d).into_iter().map(|e| e.file).collect();
+        let names: Vec<String> = list(&d, false).into_iter().map(|e| e.file).collect();
         assert_eq!(names, vec!["alpha", "Zeta", "A.txt", "b.txt"]);
+        let all: Vec<String> = list(&d, true).into_iter().map(|e| e.file).collect();
+        assert_eq!(all, vec!["alpha", "Zeta", ".hidden", "A.txt", "b.txt"]);
         let _ = fs::remove_dir_all(&d);
     }
 

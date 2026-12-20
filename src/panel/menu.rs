@@ -74,7 +74,7 @@ impl Panel {
     // Opening / closing
     // --------------------------------------------------------
 
-    fn close_levels(&mut self, level: usize) {
+    pub(super) fn close_levels(&mut self, level: usize) {
         while self.menus.len() > level {
             if let Some(p) = self.menus.pop() {
                 let _ = self.conn.destroy_window(p.win);
@@ -218,6 +218,10 @@ impl Panel {
     fn open_bar_menu(&mut self, kind: HitKind, hit: Hit, is_top: bool) {
         let items = match kind {
             HitKind::Menu(0) => menus::main_menu(&self.cfg),
+            HitKind::Pinned(i) => match self.pins.get(i) {
+                Some(p) => menus::pin_menu(&p.path, i > 0, i + 1 < self.pins.len()),
+                None => return,
+            },
             HitKind::Window(id) => match self.tasks.iter().find(|t| t.id == id) {
                 Some(t) => menus::task_menu(id, t.hidden, t.maximized, self.n_desk, self.cur_desk),
                 None => return,
@@ -279,6 +283,14 @@ impl Panel {
         }
         if let Some(l) = self.menus.iter().position(|p| p.win == win) {
             self.menu_button(l, y, button);
+            return;
+        }
+        if self.prompt.as_ref().map_or(false, |p| p.win == win) {
+            self.prompt_press(x, y);
+            return;
+        }
+        if self.is_files(win) {
+            self.files_press(x, y, button);
             return;
         }
         if self.is_desk(win) {
@@ -377,6 +389,12 @@ impl Panel {
             (HitKind::Launcher(_), 1) => {
                 apps::spawn(&util::split_args(&self.cfg.terminal), None);
             }
+            (HitKind::Pinned(i), 1) => {
+                if let Some(p) = self.pins.get(i) {
+                    apps::spawn(&p.argv, None);
+                }
+            }
+            (HitKind::Pinned(_), 3) => self.open_bar_menu(hit.kind, hit, is_top),
             (HitKind::ShowDesktop, 1) => {
                 let v = if self.showing { 0 } else { 1 };
                 self.send_root_msg(self.root, self.atoms._NET_SHOWING_DESKTOP, [v, 0, 0, 0, 0]);
@@ -414,6 +432,10 @@ impl Panel {
             Act::AddToDesktop(src) => self.desk_add_shortcut(&src),
             Act::DeskRemove(path) => self.desk_remove(&path),
             Act::DeskRefresh => self.desk_rescan(),
+            Act::File(op) => self.file_op(op),
+            Act::Pin(path) => self.pin_add(&path),
+            Act::Unpin(path) => self.pin_remove(&path),
+            Act::PinMove(path, d) => self.pin_move(&path, d),
             Act::Task(t) => match t {
                 // EWMH client messages to the root window (source = pager).
                 TaskAct::Activate(id) => {

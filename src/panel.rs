@@ -24,7 +24,10 @@ use crate::theme::Theme;
 use crate::xfmt::{self, Fmt};
 
 mod desktop;
+mod files;
 mod menu;
+mod pins;
+mod prompt;
 
 pub(crate) const FONT: &[u8] = include_bytes!("../assets/font.ttf");
 const ALL_DESKTOPS: u32 = 0xFFFF_FFFF;
@@ -36,6 +39,8 @@ x11rb::atom_manager! {
         KYANITE_PANEL,
         KYANITE_PANEL_TICK,
         KYANITE_DESK_CHANGED,
+        WM_PROTOCOLS,
+        WM_DELETE_WINDOW,
         _XROOTPMAP_ID,
         _NET_CLIENT_LIST,
         _NET_CLIENT_LIST_STACKING,
@@ -164,6 +169,7 @@ fn set_struts(
 enum HitKind {
     Menu(usize),
     Launcher(usize),
+    Pinned(usize),
     ShowDesktop,
     Window(u32),
     Desktop(u32),
@@ -174,6 +180,13 @@ struct Hit {
     x: i32,
     w: i32,
     kind: HitKind,
+}
+
+/// A launcher pinned to the top bar.
+struct Pin {
+    path: String,
+    argv: Vec<String>,
+    icon: crate::logo::Logo,
 }
 
 struct Task {
@@ -356,6 +369,7 @@ fn draw_top(
     th: &Theme,
     text: &mut Text,
     logo: Option<&crate::logo::Logo>,
+    pins: &[Pin],
     scale: f32,
     clock: &str,
     user: &str,
@@ -399,11 +413,29 @@ fn draw_top(
         let col = if hov { th.top_hover_fg } else { th.accent };
         text.draw(&mut bar.cv, x + pad, base, label, col);
         bar.hits.push(Hit { x, w: iw, kind });
+        x += iw;
     }
 
     let cw = text.measure(clock);
-    text.draw(&mut bar.cv, w - pad - cw, base, clock, th.top_fg);
     let uw = text.measure(user);
+    let limit = w - pad - cw - 2 * pad - uw - pad;
+
+    // Pinned launchers, in order, as far as they fit before the user name.
+    for (i, p) in pins.iter().enumerate() {
+        let pw = p.icon.w as i32 + 2 * pad;
+        if x + pw > limit {
+            break;
+        }
+        let kind = HitKind::Pinned(i);
+        if bar.hover == Some(kind) {
+            bar.cv.vgrad(x, 1, pw, h - 2, th.top_hover_a, th.top_hover_b);
+        }
+        p.icon.blit(&mut bar.cv, x + pad, (h - p.icon.h as i32) / 2);
+        bar.hits.push(Hit { x, w: pw, kind });
+        x += pw;
+    }
+
+    text.draw(&mut bar.cv, w - pad - cw, base, clock, th.top_fg);
     text.draw(&mut bar.cv, w - pad - cw - 2 * pad - uw, base, user, th.top_fg);
 }
 
@@ -526,6 +558,20 @@ struct Panel {
     dirty_desk: bool,
     root_pm: u32,
     pm_size: (u16, u16),
+    // Pinned launchers of the top bar (see pins.rs)
+    pins: Vec<Pin>,
+    pin_list: Vec<String>,
+    pin_icons: crate::icons::Icons,
+    pin_file: String,
+    pin_px: usize,
+    // File manager, name dialog, clipboard (see files.rs, prompt.rs)
+    files: Option<crate::files::Files>,
+    prompt: Option<prompt::Prompt>,
+    clip: Option<(String, bool)>, // path, cut?
+    keymap: Vec<u32>,
+    kc_min: u8,
+    kc_per: u8,
+    tick_win: u32,
 }
 
 impl Panel {
@@ -721,14 +767,22 @@ impl Panel {
     fn on_event(&mut self, ev: Event) {
         match ev {
             Event::Expose(e) => {
-                if self.is_desk(e.window) {
+                if self.prompt.as_ref().map_or(false, |p| p.win == e.window) {
+                    self.prompt_redraw();
+                } else if self.is_files(e.window) {
+                    if e.count == 0 {
+                        self.files_redraw();
+                    }
+                } else if self.is_desk(e.window) {
                     self.desk_expose(e.x as i32, e.y as i32, e.width as i32, e.height as i32);
                 } else if e.count == 0 {
                     self.expose(e.window);
                 }
             }
             Event::MotionNotify(e) => {
-                if self.is_desk(e.event) {
+                if self.is_files(e.event) {
+                    self.files_motion(e.event_x as i32, e.event_y as i32);
+                } else if self.is_desk(e.event) {
                     self.desk_motion(e.event_x as i32, e.event_y as i32);
                 } else if !self.menu_motion(e.event, e.event_y as i32) {
                     let k = self.kind_at(e.event, e.event_x as i32);
@@ -736,7 +790,9 @@ impl Panel {
                 }
             }
             Event::LeaveNotify(e) => {
-                if self.is_desk(e.event) {
+                if self.is_files(e.event) {
+                    self.files_leave();
+                } else if self.is_desk(e.event) {
                     self.desk_leave();
                 } else if !self.menu_leave(e.event) {
                     self.set_hover(e.event, None);
@@ -750,15 +806,23 @@ impl Panel {
                     self.desk_release(e.event_x as i32, e.event_y as i32, e.detail);
                 }
             }
-            Event::KeyPress(e) => {
-                if self.catcher != 0 && e.detail == self.esc {
-                    self.close_menus();
+            Event::KeyPress(e) => self.on_key(e.event, e.detail, u16::from(e.state)),
+            Event::FocusIn(e) => {
+                if self.is_files(e.event) {
+                    self.files_rescan();
+                }
+            }
+            Event::DestroyNotify(e) => {
+                if self.is_files(e.window) {
+                    self.files_closed();
                 }
             }
             Event::PropertyNotify(e) => self.on_property(e.window, e.atom),
             Event::ConfigureNotify(e) => {
                 if e.window == self.root {
                     self.dirty_geom = true;
+                } else if self.is_files(e.window) {
+                    self.files_configure(e.width as i32, e.height as i32);
                 }
             }
             Event::ClientMessage(e) => {
@@ -769,6 +833,13 @@ impl Panel {
                 // Something changed in the desktop folder.
                 if e.type_ == self.atoms.KYANITE_DESK_CHANGED {
                     self.desk_rescan();
+                }
+                // The window manager asks the file manager to close.
+                if e.type_ == self.atoms.WM_PROTOCOLS
+                    && self.is_files(e.window)
+                    && e.data.as_data32()[0] == self.atoms.WM_DELETE_WINDOW
+                {
+                    self.files_delete_request();
                 }
             }
             _ => {}
@@ -826,6 +897,7 @@ impl Panel {
                 &self.theme,
                 &mut self.text,
                 self.logo.as_ref(),
+                &self.pins,
                 self.scale,
                 &self.clock,
                 &self.user,
@@ -1056,7 +1128,21 @@ pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
         dirty_desk: false,
         root_pm: 0,
         pm_size: (0, 0),
+        pins: Vec::new(),
+        pin_list: Vec::new(),
+        pin_icons: crate::icons::Icons::new(),
+        pin_file: format!("{}/pinned", crate::util::config_dir()),
+        pin_px: logo_h,
+        files: None,
+        prompt: None,
+        clip: None,
+        keymap: Vec::new(),
+        kc_min: 0,
+        kc_per: 0,
+        tick_win,
     };
+    panel.load_keymap();
+    panel.pins_load();
     panel.refresh_desktops();
     panel.refresh_tasks();
     panel.refresh_active();

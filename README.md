@@ -26,8 +26,8 @@ manager, wallpaper manager and panel. No shell, no ImageMagick, no
 ## Panel features
 
 * **Menus**: *Applications* (generated from the installed `.desktop` files, grouped
-  by category, long menus scroll with the wheel or the arrows), *Places* (opens the file
-  manager, or a terminal in the folder) and *System* (wallpaper controls, reload, quit).
+  by category, long menus scroll with the wheel or the arrows), *Places* (opens the built-in
+  file manager; `file_manager` can be `terminal` or an external command) and *System* (wallpaper controls, reload, quit).
 * **Launcher** (`>_`) for the terminal, **show desktop** button.
 * **Taskbar**: click = focus / minimise, middle click = close, right click = window menu
   (minimise/restore, maximise, move to desktop, close). Wheel over the bar switches desktop.
@@ -42,6 +42,18 @@ manager, wallpaper manager and panel. No shell, no ImageMagick, no
   copies its `.desktop` file to the desktop folder. The icon layer is a full-screen unmanaged
   window below everything else, so Openbox's own root menu is replaced by ours; turn it
   off with `desktop_icons = false` or `--no-desktop-icons`. SVG icons are not supported yet.
+
+* **Pinned launchers**: right click an application in the *Applications* menu (or a launcher
+  icon on the desktop / in the file manager) -> *Pin to panel*. The icons appear in the top
+  bar after `>_`; click launches, right click: *Move left* / *Move right* / *Unpin from panel*.
+  The order is saved in `~/.config/kyanite/pinned` (one `.desktop` path per line).
+* **File manager** (built in, one window): toolbar Back / Up / Home / Desktop / Trash, icon
+  grid, double click opens (folders navigate, launchers run, files go to `xdg-open`). Right
+  click: Open, Cut, Copy, Paste, Rename, Move to Trash, New Folder, New Text File, Open
+  terminal here, Show hidden files; inside the Trash: Restore, Delete permanently, Empty
+  Trash (freedesktop trash in `$XDG_DATA_HOME/Trash`). Keys: Enter, Backspace, F2, F5, Delete,
+  Ctrl+C/X/V, Ctrl+H, Ctrl+N, Alt+Left/Up, arrows. The same New Folder / Paste / Cut / Copy /
+  Rename / Trash entries exist on the desktop. No drag and drop between windows yet.
 
 ## Platforms (CI builds all of them)
 

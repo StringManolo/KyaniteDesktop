@@ -29,6 +29,107 @@ pub struct Item {
     pub row: i32,
 }
 
+/// Size of an icon cell (shared by the desktop and the file manager).
+#[derive(Clone, Copy)]
+pub struct CellStyle {
+    pub w: i32,
+    pub h: i32,
+    pub icon_px: i32,
+    pub pad: i32,
+    pub line_h: i32,
+}
+
+impl CellStyle {
+    pub fn new(scale: f32) -> CellStyle {
+        let s = |v: f32| (v * scale).round() as i32;
+        CellStyle {
+            w: s(84.0).max(48),
+            h: s(88.0).max(48),
+            icon_px: s(40.0).max(16),
+            pad: s(4.0).max(1),
+            line_h: s(14.0).max(8),
+        }
+    }
+}
+
+/// The items of a folder: launchers (.desktop files), folders and files.
+pub fn scan_items(
+    dir: &str,
+    hidden: bool,
+    terminal: &str,
+    icons: &mut Icons,
+    px: usize,
+) -> Vec<Item> {
+    let mut items: Vec<Item> = Vec::new();
+    for e in deskfs::list(dir, hidden) {
+        let (label, kind, icon) = if e.is_dir {
+            (e.file.clone(), Kind::Dir, icons.folder(px))
+        } else if e.file.ends_with(".desktop") {
+            match apps::parse(Path::new(&e.path)) {
+                Some(a) => {
+                    let icon = icons.app(&a.icon, &a.name, px);
+                    (a.name.clone(), Kind::Launcher(a.command(terminal)), icon)
+                }
+                None => continue,
+            }
+        } else {
+            (e.file.clone(), Kind::File, icons.file(px))
+        };
+        items.push(Item {
+            label,
+            file: e.file,
+            path: e.path,
+            kind,
+            icon,
+            col: 0,
+            row: 0,
+        });
+    }
+    items
+}
+
+/// Draw one icon cell (icon + label, selection / hover marks) at (ox, oy).
+/// `shadow`: colour of a 1 px label shadow (for labels over a wallpaper).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_cell(
+    cv: &mut Canvas,
+    ox: i32,
+    oy: i32,
+    st: &CellStyle,
+    it: &Item,
+    selected: bool,
+    hover: bool,
+    text: &mut Text,
+    accent: u32,
+    hover_color: u32,
+    fg: u32,
+    shadow: Option<u32>,
+) {
+    let (w, h) = (st.w, st.h);
+    if selected {
+        tint(cv, ox + 1, oy + 1, w - 2, h - 2, accent, 90);
+        cv.border(ox + 1, oy + 1, w - 2, h - 2, accent);
+    } else if hover {
+        tint(cv, ox + 1, oy + 1, w - 2, h - 2, hover_color, 40);
+    }
+    let ix = ox + (w - it.icon.w as i32) / 2;
+    let iy = oy + st.pad + (st.icon_px - it.icon.h as i32) / 2;
+    it.icon.blit(cv, ix, iy);
+
+    let max_w = w - 2 * st.pad;
+    let mut ly = oy + st.pad + st.icon_px + st.pad;
+    for line in wrap2(text, &it.label, max_w) {
+        let tw = text.measure(&line);
+        let x = ox + ((w - tw) / 2).max(0);
+        let base = text.baseline(ly, st.line_h);
+        if let Some(sc) = shadow {
+            text.draw(cv, x + 1, base + 1, &line, sc);
+        }
+        text.draw(cv, x, base, &line, fg);
+        ly += st.line_h;
+    }
+}
+
 pub struct Desk {
     pub win: u32,
     pub gc: u32,
@@ -39,11 +140,10 @@ pub struct Desk {
     pub last_click: Option<(usize, Instant)>,
     /// Item under the pointer at button press, with the press position.
     pub press: Option<(usize, i32, i32)>,
+    pub st: CellStyle,
     pub cell_w: i32,
     pub cell_h: i32,
     pub icon_px: i32,
-    pub pad: i32,
-    pub line_h: i32,
     pub margin: i32,
     pub x0: i32,
     pub y0: i32,
@@ -56,6 +156,7 @@ pub struct Desk {
 impl Desk {
     pub fn new(win: u32, gc: u32, dir: String, scale: f32) -> Desk {
         let s = |v: f32| (v * scale).round() as i32;
+        let st = CellStyle::new(scale);
         Desk {
             win,
             gc,
@@ -65,11 +166,10 @@ impl Desk {
             hover: None,
             last_click: None,
             press: None,
-            cell_w: s(84.0).max(48),
-            cell_h: s(88.0).max(48),
-            icon_px: s(40.0).max(16),
-            pad: s(4.0).max(1),
-            line_h: s(14.0).max(8),
+            st,
+            cell_w: st.w,
+            cell_h: st.h,
+            icon_px: st.icon_px,
             margin: s(10.0),
             x0: 0,
             y0: 0,
@@ -95,31 +195,7 @@ impl Desk {
             .and_then(|i| self.items.get(i))
             .map(|it| it.file.clone());
         let px = self.icon_px as usize;
-        let mut items: Vec<Item> = Vec::new();
-        for e in deskfs::list(&self.dir) {
-            let (label, kind, icon) = if e.is_dir {
-                (e.file.clone(), Kind::Dir, self.icons.folder(px))
-            } else if e.file.ends_with(".desktop") {
-                match apps::parse(Path::new(&e.path)) {
-                    Some(a) => {
-                        let icon = self.icons.app(&a.icon, &a.name, px);
-                        (a.name.clone(), Kind::Launcher(a.command(terminal)), icon)
-                    }
-                    None => continue,
-                }
-            } else {
-                (e.file.clone(), Kind::File, self.icons.file(px))
-            };
-            items.push(Item {
-                label,
-                file: e.file,
-                path: e.path,
-                kind,
-                icon,
-                col: 0,
-                row: 0,
-            });
-        }
+        let mut items = scan_items(&self.dir, false, terminal, &mut self.icons, px);
         let files: Vec<String> = items.iter().map(|i| i.file.clone()).collect();
         let saved = deskfs::load_positions(&self.pos_file);
         let cells = deskfs::layout(&files, &saved, self.cols, self.rows);
@@ -196,33 +272,26 @@ impl Desk {
             Some(b) if b.len() == cv.buf.len() => cv.buf.copy_from_slice(&b),
             _ => cv.rect(0, 0, w, h, 0x000000),
         }
-        let it = &self.items[i];
-        if self.sel == Some(i) {
-            tint(&mut cv, 1, 1, w - 2, h - 2, th.accent, 90);
-            cv.border(1, 1, w - 2, h - 2, th.accent);
-        } else if self.hover == Some(i) {
-            tint(&mut cv, 1, 1, w - 2, h - 2, 0xFFFFFF, 40);
-        }
-        let ix = (w - it.icon.w as i32) / 2;
-        let iy = self.pad + (self.icon_px - it.icon.h as i32) / 2;
-        it.icon.blit(&mut cv, ix, iy);
-
-        let max_w = w - 2 * self.pad;
-        let mut ly = self.pad + self.icon_px + self.pad;
-        for line in wrap2(text, &it.label, max_w) {
-            let tw = text.measure(&line);
-            let x = ((w - tw) / 2).max(0);
-            let base = text.baseline(ly, self.line_h);
-            text.draw(&mut cv, x + 1, base + 1, &line, 0x0B0E11);
-            text.draw(&mut cv, x, base, &line, 0xFFFFFF);
-            ly += self.line_h;
-        }
+        draw_cell(
+            &mut cv,
+            0,
+            0,
+            &self.st,
+            &self.items[i],
+            self.sel == Some(i),
+            self.hover == Some(i),
+            text,
+            th.accent,
+            0xFFFFFF,
+            0xFFFFFF,
+            Some(0x0B0E11),
+        );
         cv
     }
 }
 
 /// Blend `color` over a rectangle with opacity `a` (0-255).
-fn tint(cv: &mut Canvas, x: i32, y: i32, w: i32, h: i32, color: u32, a: u8) {
+pub fn tint(cv: &mut Canvas, x: i32, y: i32, w: i32, h: i32, color: u32, a: u8) {
     for yy in y..y + h {
         for xx in x..x + w {
             cv.blend(xx, yy, color, a);
@@ -232,7 +301,7 @@ fn tint(cv: &mut Canvas, x: i32, y: i32, w: i32, h: i32, color: u32, a: u8) {
 
 /// The label on at most two lines of `max_w` pixels: the first breaks at the
 /// last space that fits, the second is cut with an ellipsis.
-fn wrap2(text: &mut Text, s: &str, max_w: i32) -> Vec<String> {
+pub fn wrap2(text: &mut Text, s: &str, max_w: i32) -> Vec<String> {
     if text.measure(s) <= max_w {
         return vec![s.to_string()];
     }
