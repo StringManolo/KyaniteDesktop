@@ -17,6 +17,11 @@
 
 - Replace openbox for pure rust GUI or maybe kotlin (at minimum ship compressed openbox? to reduce install time)
 
+- Test multiple GUI packages and icons / desktop like Firefox, Burp Suite, Chromium, etc
+- Add classic folder stuff to KyaDesktop
+
+- Add a 'shop/package manager' to install directly using the GUI without using terminal. (To help Microsoft Windows users)
+
 #### Termux scripts:
 
 termux-x11 :1 -ac &
