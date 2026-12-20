@@ -28,7 +28,8 @@ manager, wallpaper manager and panel. No shell, no ImageMagick, no
 * **Menus**: *Applications* (generated from the installed `.desktop` files, grouped
   by category, long menus scroll with the wheel or the arrows), *Places* (opens the built-in
   file manager; `file_manager` can be `terminal` or an external command) and *System* (wallpaper controls, reload, quit).
-* **Launcher** (`>_`) for the terminal, **show desktop** button.
+* **Show desktop** button. The terminal is not pinned by default: *K -> Terminal* (or any
+  terminal in *System Tools*), right click -> *Pin to panel*; terminals use the `>_` icon.
 * **Taskbar**: click = focus / minimise, middle click = close, right click = window menu
   (minimise/restore, maximise, move to desktop, close). Wheel over the bar switches desktop.
 * Escape or a click outside closes menus. No shell is used to launch anything.

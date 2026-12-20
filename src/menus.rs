@@ -107,11 +107,35 @@ pub fn main_menu(cfg: &Config) -> Vec<MItem> {
     v
 }
 
+/// The configured terminal as a `.desktop` file (kept in the config folder),
+/// so that it can be pinned to the panel or added to the desktop like any app.
+fn terminal_launcher(cfg: &Config) -> Option<String> {
+    let dir = format!("{}/launchers", util::config_dir());
+    let path = format!("{}/terminal.desktop", dir);
+    let content = format!(
+        "[Desktop Entry]\nType=Application\nName=Terminal\nComment=Terminal emulator\nExec={}\nIcon=kyanite-terminal\nTerminal=false\nCategories=System;TerminalEmulator;\n",
+        cfg.terminal
+    );
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(content.as_str()) {
+        std::fs::create_dir_all(&dir).ok()?;
+        std::fs::write(&path, content).ok()?;
+    }
+    Some(path)
+}
+
 pub fn applications(cfg: &Config) -> Vec<MItem> {
-    let mut items = vec![
-        MItem::item("Terminal", Act::Run(util::split_args(&cfg.terminal), None)),
-        MItem::sep(),
-    ];
+    let mut term = MItem::item("Terminal", Act::Run(util::split_args(&cfg.terminal), None));
+    if let Some(path) = terminal_launcher(cfg) {
+        let mut ctx = Vec::new();
+        if cfg.top {
+            ctx.push(MItem::item("Pin to panel", Act::Pin(path.clone())));
+        }
+        if cfg.desktop_icons {
+            ctx.push(MItem::item("Add to desktop", Act::AddToDesktop(path)));
+        }
+        term = term.with_ctx(ctx);
+    }
+    let mut items = vec![term, MItem::sep()];
     let apps = apps::load();
     let mut groups: Vec<Vec<&App>> = vec![Vec::new(); apps::GROUPS.len() + 1];
     for a in &apps {

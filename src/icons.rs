@@ -123,6 +123,36 @@ fn tile(name: &str, size: usize) -> Logo {
         let base = t.baseline(0, size as i32);
         t.draw(&mut cv, (size as i32 - w) / 2, base, &letter, 0xFFFFFF);
     }
+    round_logo(&cv, size)
+}
+
+/// The icon of terminals: a dark rounded tile with the ">_" prompt.
+fn terminal_tile(size: usize) -> Logo {
+    let mut cv = Canvas::new(size, size);
+    cv.vgrad(0, 0, size as i32, size as i32, 0x252C36, 0x12161B);
+    if let Ok(mut t) = Text::new(crate::panel::FONT, (size as f32 * 0.5).max(8.0)) {
+        let label = ">_";
+        let w = t.measure(label);
+        let base = t.baseline(0, size as i32);
+        t.draw(&mut cv, (size as i32 - w) / 2, base, label, 0x5BC0EB);
+    }
+    round_logo(&cv, size)
+}
+
+/// Is this application a terminal emulator (by icon or name)?
+fn is_terminal(icon: &str, name: &str) -> bool {
+    let n = name.trim().to_lowercase();
+    icon == "kyanite-terminal"
+        || icon.contains("xterm")
+        || icon.ends_with("terminal")
+        || n == "terminal"
+        || n.contains("xterm")
+        || n.ends_with(" terminal")
+        || n.ends_with("term")
+}
+
+/// Square canvas -> logo with rounded corners.
+fn round_logo(cv: &Canvas, size: usize) -> Logo {
     let r = (size as f32 * 0.18).max(2.0);
     let mut rgb = vec![0u32; size * size];
     let mut alpha = vec![0u8; size * size];
@@ -215,9 +245,13 @@ impl Icons {
         if let Some(l) = self.map.get(&key) {
             return l.clone();
         }
-        let l = find_png(icon)
-            .and_then(|p| load_png(&p, size))
-            .unwrap_or_else(|| tile(name, size));
+        let l = if is_terminal(icon, name) {
+            terminal_tile(size)
+        } else {
+            find_png(icon)
+                .and_then(|p| load_png(&p, size))
+                .unwrap_or_else(|| tile(name, size))
+        };
         self.map.insert(key, l.clone());
         l
     }

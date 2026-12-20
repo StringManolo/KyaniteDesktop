@@ -183,6 +183,40 @@ pub fn load() -> Vec<App> {
 }
 
 /// `xterm -e prog args...`
+fn in_path(prog: &str) -> bool {
+    let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin:/bin".to_string());
+    path.split(':')
+        .any(|d| !d.is_empty() && Path::new(d).join(prog).is_file())
+}
+
+/// Command that opens a file: `xdg-open` when installed, otherwise the text
+/// editor ($VISUAL, $EDITOR, nano, vi...) in a terminal.
+pub fn open_file_argv(path: &str, terminal: &str) -> Vec<String> {
+    if in_path("xdg-open") {
+        return vec!["xdg-open".to_string(), path.to_string()];
+    }
+    let mut editors: Vec<String> = Vec::new();
+    for k in ["VISUAL", "EDITOR"] {
+        if let Ok(v) = std::env::var(k) {
+            if !v.trim().is_empty() {
+                editors.push(v);
+            }
+        }
+    }
+    for e in ["nano", "vim", "vi"] {
+        editors.push(e.to_string());
+    }
+    for e in editors {
+        let mut argv = crate::util::split_args(&e);
+        if argv.is_empty() || !(argv[0].contains('/') || in_path(&argv[0])) {
+            continue;
+        }
+        argv.push(path.to_string());
+        return in_terminal(terminal, &argv);
+    }
+    vec!["xdg-open".to_string(), path.to_string()]
+}
+
 pub fn in_terminal(term: &str, argv: &[String]) -> Vec<String> {
     let mut t = util::split_args(term);
     t.push("-e".to_string());

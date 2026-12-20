@@ -168,7 +168,6 @@ fn set_struts(
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum HitKind {
     Menu(usize),
-    Launcher(usize),
     Pinned(usize),
     ShowDesktop,
     Window(u32),
@@ -400,21 +399,8 @@ fn draw_top(
     bar.hits.push(Hit { x: 0, w: bw, kind });
     let mut x = bw;
 
-    // Launcher: terminal. (The rest of the bar is reserved for pinned icons.)
+    // The rest of the bar is for the pinned launchers.
     x += pad;
-    {
-        let label = ">_";
-        let iw = text.measure(label) + 2 * pad;
-        let kind = HitKind::Launcher(0);
-        let hov = bar.hover == Some(kind);
-        if hov {
-            bar.cv.vgrad(x, 1, iw, h - 2, th.top_hover_a, th.top_hover_b);
-        }
-        let col = if hov { th.top_hover_fg } else { th.accent };
-        text.draw(&mut bar.cv, x + pad, base, label, col);
-        bar.hits.push(Hit { x, w: iw, kind });
-        x += iw;
-    }
 
     let cw = text.measure(clock);
     let uw = text.measure(user);
@@ -639,10 +625,14 @@ impl Panel {
         let mut out = Vec::new();
         for &id in &ids {
             if self.watched.insert(id) {
-                let _ = self.conn.change_window_attributes(
-                    id,
-                    &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
-                );
+                let mut mask = EventMask::PROPERTY_CHANGE;
+                if self.is_files(id) {
+                    // our own window: keep the events it needs
+                    mask = mask | files::files_event_mask();
+                }
+                let _ = self
+                    .conn
+                    .change_window_attributes(id, &ChangeWindowAttributesAux::new().event_mask(mask));
             }
             let types = prop_u32s(
                 &self.conn,

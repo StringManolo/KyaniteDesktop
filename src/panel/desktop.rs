@@ -39,7 +39,7 @@ fn open_act(cfg: &Config, it: &Item) -> Act {
     match &it.kind {
         Kind::Launcher(argv) => Act::Run(argv.clone(), None),
         Kind::Dir => menus::open_dir_act(cfg, &it.path),
-        Kind::File => Act::Run(vec!["xdg-open".to_string(), it.path.clone()], None),
+        Kind::File => Act::Run(apps::open_file_argv(&it.path, &cfg.terminal), None),
     }
 }
 
@@ -409,8 +409,8 @@ impl Panel {
             .as_ref()
             .and_then(|d| d.items.get(i))
             .map(|it| open_act(&self.cfg, it));
-        if let Some(Act::Run(argv, cwd)) = act {
-            apps::spawn(&argv, cwd.as_deref());
+        if let Some(act) = act {
+            self.run_act(act);
         }
     }
 

@@ -21,6 +21,19 @@ use crate::textedit as te;
 use crate::util;
 use crate::xfmt;
 
+/// Events of the file manager window. The taskbar code also selects
+/// PROPERTY_CHANGE on every client window, including this one; selecting
+/// events again replaces the mask of this connection, so it must use this too.
+pub(super) fn files_event_mask() -> EventMask {
+    EventMask::EXPOSURE
+        | EventMask::BUTTON_PRESS
+        | EventMask::POINTER_MOTION
+        | EventMask::LEAVE_WINDOW
+        | EventMask::KEY_PRESS
+        | EventMask::STRUCTURE_NOTIFY
+        | EventMask::FOCUS_CHANGE
+}
+
 /// `$XDG_DATA_HOME` or `~/.local/share` (where the trash lives).
 pub(super) fn data_home() -> String {
     match std::env::var("XDG_DATA_HOME") {
@@ -237,15 +250,7 @@ impl Panel {
         let h = (500.0 * self.scale).round() as i32;
         let aux = CreateWindowAux::new()
             .background_pixel(self.theme.menu_bg)
-            .event_mask(
-                EventMask::EXPOSURE
-                    | EventMask::BUTTON_PRESS
-                    | EventMask::POINTER_MOTION
-                    | EventMask::LEAVE_WINDOW
-                    | EventMask::KEY_PRESS
-                    | EventMask::STRUCTURE_NOTIFY
-                    | EventMask::FOCUS_CHANGE,
-            );
+            .event_mask(files_event_mask());
         let _ = self.conn.create_window(
             0,
             win,
@@ -378,7 +383,7 @@ impl Panel {
             Some(it) => match &it.kind {
                 Kind::Dir => What::Dir(it.path.clone()),
                 Kind::Launcher(argv) => What::Run(argv.clone()),
-                Kind::File => What::Run(vec!["xdg-open".to_string(), it.path.clone()]),
+                Kind::File => What::Run(apps::open_file_argv(&it.path, &self.cfg.terminal)),
             },
             None => What::Nothing,
         };
@@ -548,7 +553,7 @@ impl Panel {
                 let open = match &it.kind {
                     Kind::Dir => Act::File(FileOp::OpenDir(p.clone())),
                     Kind::Launcher(argv) => Act::Run(argv.clone(), None),
-                    Kind::File => Act::Run(vec!["xdg-open".to_string(), p.clone()], None),
+                    Kind::File => Act::Run(apps::open_file_argv(&p, &self.cfg.terminal), None),
                 };
                 let mut v = vec![MItem::item("Open", open)];
                 if matches!(it.kind, Kind::Launcher(_)) {

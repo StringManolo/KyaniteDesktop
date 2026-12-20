@@ -11,7 +11,6 @@ use super::{Hit, HitKind, Panel};
 use crate::apps;
 use crate::menus::{self, Act, MItem, TaskAct};
 use crate::popup::{PopHit, Popup};
-use crate::util;
 use crate::xfmt;
 
 pub(super) enum Place {
@@ -386,9 +385,6 @@ impl Panel {
 
         match (hit.kind, button) {
             (HitKind::Menu(_), 1) => self.open_bar_menu(hit.kind, hit, is_top),
-            (HitKind::Launcher(_), 1) => {
-                apps::spawn(&util::split_args(&self.cfg.terminal), None);
-            }
             (HitKind::Pinned(i), 1) => {
                 if let Some(p) = self.pins.get(i) {
                     apps::spawn(&p.argv, None);
@@ -424,7 +420,7 @@ impl Panel {
     // Actions
     // --------------------------------------------------------
 
-    fn run_act(&mut self, act: Act) {
+    pub(super) fn run_act(&mut self, act: Act) {
         match act {
             Act::None => {}
             Act::Run(argv, cwd) => apps::spawn(&argv, cwd.as_deref()),
