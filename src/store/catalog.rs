@@ -64,6 +64,12 @@ pub enum Step {
     /// icon caches, MIME database and /etc/machine-id. Every part is
     /// best-effort, this step never fails (see `installer::gtk_fixup`).
     GtkFixup,
+    /// Install the Widevine CDM (DRM for Spotify, Netflix...) into
+    /// /usr/lib/chromium/WidevineCdm, where Chromium looks for it. The
+    /// current URL of Google's component is asked to its update server (the
+    /// file names carry a hash and old ones return 404), see
+    /// `installer::widevine`. Needs curl and unzip (installed if missing).
+    Widevine,
 }
 
 pub struct Entry {
@@ -133,6 +139,12 @@ const CHROME_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nNa
 // off. This removes a protection against malicious pages, so like the
 // Chromium launchers it is only written when running as root.
 const FIREFOX_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Firefox ESR\nComment=Web browser\nExec=env MOZ_DISABLE_CONTENT_SANDBOX=1 MOZ_FAKE_NO_SANDBOX=1 firefox-esr %u\nTerminal=false\nIcon=firefox-esr\nCategories=Network;WebBrowser;\nMimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;\n";
+// Spotify: web player in a Chromium app window (there is no official client
+// for arm64). Same flags as the Chromium launchers; own profile so the login
+// is kept. The icon is downloaded next to the launcher (the store shows the
+// embedded one before the install).
+const SPOTIFY_ICON_URL: &str = "https://raw.githubusercontent.com/StringManolo/KyaniteDesktop/main/assets/store/spotify.png";
+const SPOTIFY_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Spotify\nComment=Music streaming\nExec=chromium --no-sandbox --disable-gpu --user-data-dir={home}/.spotify-web --app=https://open.spotify.com\nTerminal=false\nIcon={home}/.local/share/icons/kyanite-store/spotify.png\nCategories=Network;AudioVideo;Audio;Player;\nStartupWMClass=open.spotify.com\n";
 const BURP_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Burp Suite Community\nComment=Web security testing\nExec={home}/BurpSuite/BurpSuiteCommunity\nTerminal=false\nIcon={home}/BurpSuite/.install4j/BurpSuiteCommunity.png\nCategories=Network;Security;\n";
 
 pub static ENTRIES: &[Entry] = &[
@@ -403,6 +415,40 @@ pub static ENTRIES: &[Entry] = &[
         ],
         uninstall: &[Step::RemovePath("~/BurpSuite"), Step::RemovePath("~/.local/share/applications/burpsuite.desktop"), Step::RemovePath("~/.cache/kyanite-store/burpsuite-installer.sh")],
     },
+    Entry {
+        id: "spotify",
+        icon: include_bytes!("../../assets/store/spotify.png"),
+        name: "Spotify",
+        summary: "Music streaming. Web player in its own window (Widevine is installed with it).",
+        category: "Internet",
+        desktop: "spotify.desktop",
+        package: "chromium",
+        version_hint: "web",
+        backends: BOTH,
+        arches: &[],
+        steps: &[
+            Step::Update,
+            Step::Install(&["chromium", "curl", "ca-certificates"]),
+            Step::GtkFixup,
+            Step::Widevine,
+            Step::Run(&["mkdir", "-p", "~/.local/share/icons/kyanite-store"]),
+            Step::Download {
+                urls: &[("*", SPOTIFY_ICON_URL)],
+                dest: "~/.local/share/icons/kyanite-store/spotify.png",
+            },
+            Step::Write {
+                path: "~/.local/share/applications/spotify.desktop",
+                content: SPOTIFY_DESKTOP,
+                only_root: false,
+            },
+        ],
+        // chromium is not removed: the Chromium entry and others may use it
+        uninstall: &[
+            Step::RemovePath("~/.local/share/applications/spotify.desktop"),
+            Step::RemovePath("~/.local/share/icons/kyanite-store/spotify.png"),
+            Step::RemovePath("~/.spotify-web"),
+        ],
+    },
 ];
 
 impl Entry {
@@ -441,6 +487,7 @@ impl Step {
             Step::AppendLine { .. } | Step::Write { .. } => "Configuring".to_string(),
             Step::Optional(s) => s.label(),
             Step::GtkFixup => "Preparing the graphical libraries".to_string(),
+            Step::Widevine => "Installing Widevine (DRM)".to_string(),
         }
     }
 }

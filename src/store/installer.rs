@@ -415,7 +415,109 @@ fn run_step(backend: Backend, step: &Step, note: &mut dyn FnMut(bool)) -> Result
             gtk_fixup(backend);
             Ok(())
         }
+        Step::Widevine => widevine(backend, note),
     }
+}
+
+// ------------------------------------------------------------
+// Widevine
+// ------------------------------------------------------------
+
+/// Where Chromium looks for the Widevine CDM (inside the rootfs).
+const WIDEVINE_DIR: &str = "/usr/lib/chromium/WidevineCdm";
+/// Component id of Widevine in Google's update service.
+const WIDEVINE_APPID: &str = "oimompecagnajdejgnnjijobebaeigek";
+
+/// Value after `"key":"` in a JSON text (first occurrence at or after `from`).
+fn json_str(text: &str, key: &str, from: usize) -> Option<(String, usize)> {
+    let pat = format!("\"{}\":\"", key);
+    let start = text[from..].find(&pat)? + from + pat.len();
+    let end = text[start..].find('"')? + start;
+    Some((text[start..end].replace("\\u0026", "&").replace("\\/", "/"), end))
+}
+
+/// Download URL of the component out of the answer of the update server:
+/// `codebase` + package `name`.
+pub fn parse_component_url(resp: &str) -> Option<String> {
+    let (base, _) = json_str(resp, "codebase", 0)?;
+    // the order of `urls` and `manifest` is not fixed: look at every "name"
+    let mut from = 0;
+    while let Some((name, end)) = json_str(resp, "name", from) {
+        if name.contains(".crx") {
+            if !base.starts_with("https://") {
+                return None;
+            }
+            return Some(format!("{}{}", base, name));
+        }
+        from = end;
+    }
+    None
+}
+
+/// Ask Google's update service for the current Widevine component of this CPU
+/// and unpack it into `WIDEVINE_DIR`. The CRX file names include a hash and
+/// Google removes the old ones, so a fixed URL ends up as a 404.
+fn widevine(backend: Backend, note: &mut dyn FnMut(bool)) -> Result<(), String> {
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86_64" => "x64",
+        a => return Err(format!("Widevine is not available for {}", a)),
+    };
+    for prog in ["curl", "unzip"] {
+        if !have_in_rootfs(prog) {
+            update(backend, note)?;
+            install(backend, &["curl", "ca-certificates", "unzip"], note)?;
+            break;
+        }
+    }
+    let dir = expand("~/.cache/kyanite-store");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {}", dir, e))?;
+    let (req, resp, crx) = (
+        format!("{}/widevine-req.json", dir),
+        format!("{}/widevine-resp.json", dir),
+        format!("{}/widevine.crx3", dir),
+    );
+    write_file(
+        &req,
+        &format!(
+            "{{\"request\":{{\"@os\":\"linux\",\"@updater\":\"chromium\",\"acceptformat\":\"crx3\",\"app\":[{{\"appid\":\"{}\",\"version\":\"0.0.0.0\",\"updatecheck\":{{}}}}],\"arch\":\"{}\",\"dedup\":\"cr\",\"hw\":{{\"physmemory\":8}},\"os\":{{\"arch\":\"{}\",\"platform\":\"Linux\",\"version\":\"6.0\"}},\"prodversion\":\"140.0.0.0\",\"protocol\":\"3.1\",\"updaterversion\":\"140.0.0.0\"}}}}",
+            WIDEVINE_APPID, arch, arch
+        ),
+    )?;
+    let result = (|| {
+        exec(
+            &strs(&[
+                "curl", "-fsSL", "--retry", "3", "-X", "POST",
+                "-H", "Content-Type: application/json",
+                "--data", &format!("@{}", req),
+                "-o", &resp,
+                "https://update.googleapis.com/service/update2/json",
+            ]),
+            false,
+        )?;
+        let text = std::fs::read_to_string(&resp).map_err(|e| format!("cannot read {}: {}", resp, e))?;
+        let url = parse_component_url(&text)
+            .ok_or_else(|| "Google has no Widevine component for this CPU".to_string())?;
+        klog!("[Store] widevine: {}", url);
+        exec(&strs(&["curl", "-fsSL", "--retry", "3", "-o", &crx, &url]), false)?;
+        exec(&strs(&["mkdir", "-p", WIDEVINE_DIR]), true)?;
+        // unzip exits with 1 (warning) because of the CRX header before the
+        // zip data, the files are extracted anyway: check the result instead
+        let _ = exec(&strs(&["unzip", "-o", "-q", &crx, "-d", WIDEVINE_DIR]), true);
+        let lib = format!(
+            "{}{}/_platform_specific/linux_{}/libwidevinecdm.so",
+            rootfs(), WIDEVINE_DIR, arch
+        );
+        if Path::new(&lib).is_file() {
+            Ok(())
+        } else {
+            Err("Widevine was downloaded but libwidevinecdm.so was not unpacked".to_string())
+        }
+    })();
+    for f in [&req, &resp, &crx] {
+        let _ = std::fs::remove_file(f);
+    }
+    result
 }
 
 // ------------------------------------------------------------
@@ -699,6 +801,16 @@ mod tests {
         assert_eq!(pick_url(u, "aarch64"), Some("b"));
         assert_eq!(pick_url(u, "arm"), Some("c"));
         assert_eq!(pick_url(&[("x86_64", "a")], "aarch64"), None);
+    }
+
+    #[test]
+    fn widevine_url_from_update_response() {
+        let r = ")]}'\n{\"response\":{\"app\":[{\"appid\":\"x\",\"updatecheck\":{\"manifest\":{\"packages\":{\"package\":[{\"name\":\"f_1.crx3\"}]},\"version\":\"4.10\"},\"status\":\"ok\",\"urls\":{\"url\":[{\"codebase\":\"https://dl.google.com/release2/chrome_component/abc/\"}]}}}]}}";
+        assert_eq!(
+            parse_component_url(r).as_deref(),
+            Some("https://dl.google.com/release2/chrome_component/abc/f_1.crx3")
+        );
+        assert_eq!(parse_component_url("{\"status\":\"noupdate\"}"), None);
     }
 
     #[test]
