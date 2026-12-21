@@ -163,6 +163,11 @@ const BURP_BRUSH_INSTALL: &str = r#"f="$1"; shift; exec brush -c "$(sed '/^exit 
 // The JNA of Burp loads "libudev.so", only libudev.so.1 is installed.
 const BURP_LIBUDEV_LINK: &str = "d=/usr/lib/$(uname -m)-linux-gnu; [ -e $d/libudev.so ] || ln -s libudev.so.1 $d/libudev.so";
 
+// liblapack.so.3 and libblas.so.3 are in subfolders of the library folder.
+const OFFICE_BLAS_LINKS: &str = "d=/usr/lib/$(uname -m)-linux-gnu; for n in lapack blas; do [ -e $d/lib$n.so.3 ] || ln -sf $n/lib$n.so.3 $d/lib$n.so.3; done";
+// share/registry/main.xcd is a link to /etc, the real file is in .registry.
+const OFFICE_MAIN_XCD: &str = "f=/usr/lib/libreoffice/share/.registry/main.xcd; d=/etc/libreoffice/registry; mkdir -p $d && cp -f $f $d/main.xcd";
+
 pub static ENTRIES: &[Entry] = &[
     Entry {
         id: "scite",
@@ -374,7 +379,12 @@ pub static ENTRIES: &[Entry] = &[
         arches: &[],
         steps: &[
             Step::Update,
-            Step::Install(&["libreoffice-writer", "libreoffice-calc"]),
+            // kpkg: ask for the GUI core first, or it also picks core-nogui
+            Step::On(Backend::Kpkg, &Step::Install(&["libreoffice-core", "libreoffice-writer", "libreoffice-calc"])),
+            Step::On(Backend::Apt, &Step::Install(&["libreoffice-writer", "libreoffice-calc"])),
+            // kpkg runs no maintainer scripts: do what they would do
+            Step::On(Backend::Kpkg, &Step::RunRoot(&["sh", "-c", OFFICE_BLAS_LINKS])),
+            Step::On(Backend::Kpkg, &Step::RunRoot(&["sh", "-c", OFFICE_MAIN_XCD])),
             Step::GtkFixup,
         ],
         uninstall: &[Step::Remove(&["libreoffice-writer", "libreoffice-calc"])],
