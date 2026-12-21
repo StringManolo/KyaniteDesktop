@@ -435,6 +435,9 @@ const GTK_PKGS: &[&str] = &[
     "adwaita-icon-theme",      // fallback icons (image-missing aborts GTK)
     "hicolor-icon-theme",
     "shared-mime-info",
+    "fontconfig",              // fc-cache
+    "fontconfig-config",       // /etc/fonts
+    "fonts-dejavu-core",       // at least one usable font (Firefox tabs)
 ];
 
 /// Run a rootfs program as root; errors are only logged.
@@ -533,6 +536,10 @@ pub fn gtk_fixup(backend: Backend) {
     // 6. MIME database
     if have_in_rootfs("update-mime-database") {
         try_exec(&["update-mime-database", "/usr/share/mime"]);
+    }
+    // 7. font cache
+    if have_in_rootfs("fc-cache") {
+        try_exec(&["fc-cache", "-f"]);
     }
     klog!("[Store] gtk-fixup: done");
 }

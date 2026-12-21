@@ -121,6 +121,10 @@ const CHROME_DEB: &str = "https://dl.google.com/linux/direct/google-chrome-stabl
 // name) and is only written when running as root.
 const CHROMIUM_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Chromium\nComment=Web browser\nExec=chromium --no-sandbox --disable-gpu %U\nTerminal=false\nIcon=chromium\nCategories=Network;WebBrowser;\nMimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;\n";
 const CHROME_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Google Chrome\nComment=Web browser\nExec=/usr/bin/google-chrome-stable --no-sandbox --disable-gpu %U\nTerminal=false\nIcon=google-chrome\nCategories=Network;WebBrowser;\nMimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;\n";
+// Firefox in proot: the tabs crash (SIGSEGV) unless the content sandbox is
+// off. This removes a protection against malicious pages, so like the
+// Chromium launchers it is only written when running as root.
+const FIREFOX_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Firefox ESR\nComment=Web browser\nExec=env MOZ_DISABLE_CONTENT_SANDBOX=1 MOZ_FAKE_NO_SANDBOX=1 firefox-esr %u\nTerminal=false\nIcon=firefox-esr\nCategories=Network;WebBrowser;\nMimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;\n";
 const BURP_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Burp Suite Community\nComment=Web security testing\nExec={home}/BurpSuite/BurpSuiteCommunity\nTerminal=false\nIcon={home}/BurpSuite/.install4j/BurpSuiteCommunity.png\nCategories=Network;Security;\n";
 
 pub static ENTRIES: &[Entry] = &[
@@ -169,8 +173,17 @@ pub static ENTRIES: &[Entry] = &[
         version_hint: "",
         backends: BOTH,
         arches: &[],
-        steps: &[Step::Update, Step::Install(&["firefox-esr"]), Step::GtkFixup],
-        uninstall: &[Step::Remove(&["firefox-esr"])],
+        steps: &[
+            Step::Update,
+            Step::Install(&["firefox-esr"]),
+            Step::GtkFixup,
+            Step::Write {
+                path: "~/.local/share/applications/firefox-esr.desktop",
+                content: FIREFOX_DESKTOP,
+                only_root: true,
+            },
+        ],
+        uninstall: &[Step::Remove(&["firefox-esr"]), Step::RemovePath("~/.local/share/applications/firefox-esr.desktop")],
     },
     Entry {
         id: "chromium",
