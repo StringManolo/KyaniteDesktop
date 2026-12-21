@@ -141,6 +141,9 @@ const CHROME_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nNa
 // off. This removes a protection against malicious pages, so like the
 // Chromium launchers it is only written when running as root.
 const FIREFOX_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Firefox ESR\nComment=Web browser\nExec=env MOZ_DISABLE_CONTENT_SANDBOX=1 MOZ_FAKE_NO_SANDBOX=1 firefox-esr %u\nTerminal=false\nIcon=firefox-esr\nCategories=Network;WebBrowser;\nMimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;\n";
+// DB Browser for SQLite (Qt5) on Kyanite: its window never shows while Qt
+// sets up OpenGL (there is no GPU in proot), so the OpenGL integration is off.
+const SQLITEBROWSER_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=DB Browser for SQLite\nComment=SQLite database editor\nExec=env QT_XCB_GL_INTEGRATION=none sqlitebrowser %f\nTerminal=false\nIcon=sqlitebrowser\nCategories=Development;Database;\nMimeType=application/vnd.sqlite3;application/x-sqlite3;\n";
 // Spotify: web player in a Chromium app window (there is no official client
 // for arm64). Same flags as the Chromium launchers; own profile so the login
 // is kept. The icon is downloaded next to the launcher (the store shows the
@@ -511,6 +514,37 @@ pub static ENTRIES: &[Entry] = &[
             ]),
         ],
         uninstall: &[Step::Remove(&["mpv"])],
+    },
+    Entry {
+        id: "sqlitebrowser",
+        icon: include_bytes!("../../assets/store/sqlitebrowser.png"),
+        name: "DB Browser for SQLite",
+        summary: "Inspect and edit SQLite databases.",
+        category: "Development",
+        desktop: "sqlitebrowser.desktop",
+        package: "sqlitebrowser",
+        version_hint: "",
+        backends: BOTH,
+        arches: &[],
+        steps: &[
+            Step::Update,
+            // xdg-mime needs awk
+            Step::Install(&["mawk", "sqlitebrowser", "xdg-utils"]),
+            Step::GtkFixup,
+            Step::On(Backend::Kpkg, &Step::Write {
+                path: "~/.local/share/applications/sqlitebrowser.desktop",
+                content: SQLITEBROWSER_DESKTOP,
+                only_root: false,
+            }),
+            Step::Run(&[
+                "xdg-mime",
+                "default",
+                "sqlitebrowser.desktop",
+                "application/vnd.sqlite3",
+                "application/x-sqlite3",
+            ]),
+        ],
+        uninstall: &[Step::Remove(&["sqlitebrowser"]), Step::RemovePath("~/.local/share/applications/sqlitebrowser.desktop")],
     },
     Entry {
         id: "gimp",
