@@ -390,6 +390,26 @@ pub static ENTRIES: &[Entry] = &[
         uninstall: &[Step::Remove(&["libreoffice-writer", "libreoffice-calc"])],
     },
     Entry {
+        id: "evince",
+        icon: include_bytes!("../../assets/store/evince.png"),
+        name: "Evince",
+        summary: "PDF and document viewer from GNOME. Set as the default PDF viewer.",
+        category: "Office",
+        desktop: "org.gnome.Evince.desktop",
+        package: "evince",
+        version_hint: "",
+        backends: BOTH,
+        arches: &[],
+        steps: &[
+            Step::Update,
+            // xdg-mime needs awk
+            Step::Install(&["mawk", "evince", "xdg-utils"]),
+            Step::GtkFixup,
+            Step::Run(&["xdg-mime", "default", "org.gnome.Evince.desktop", "application/pdf"]),
+        ],
+        uninstall: &[Step::Remove(&["evince"])],
+    },
+    Entry {
         id: "gimp",
         icon: include_bytes!("../../assets/store/gimp.png"),
         name: "GIMP",

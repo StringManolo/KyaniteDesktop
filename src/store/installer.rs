@@ -575,6 +575,24 @@ fn find_pixbuf_query_loaders() -> Option<String> {
         .find(|p| Path::new(&format!("{}{}", root, p)).is_file())
 }
 
+/// `glib-compile-schemas`: in PATH or only in /usr/lib/<multiarch>/glib-2.0/.
+fn find_compile_schemas() -> Option<String> {
+    if have_in_rootfs("glib-compile-schemas") {
+        return Some("glib-compile-schemas".to_string());
+    }
+    let root = rootfs();
+    std::fs::read_dir(format!("{}/usr/lib", root))
+        .ok()?
+        .flatten()
+        .map(|e| {
+            format!(
+                "/usr/lib/{}/glib-2.0/glib-compile-schemas",
+                e.file_name().to_string_lossy()
+            )
+        })
+        .find(|p| Path::new(&format!("{}{}", root, p)).is_file())
+}
+
 /// 32 hex characters, as in /etc/machine-id.
 fn new_machine_id() -> String {
     let from_kernel = std::fs::read_to_string("/proc/sys/kernel/random/uuid")
@@ -620,8 +638,8 @@ pub fn gtk_fixup(backend: Backend) {
     }
 
     // 3. GSettings schemas: without them GLib aborts ("No GSettings schemas are installed")
-    if have_in_rootfs("glib-compile-schemas") {
-        try_exec(&["glib-compile-schemas", "/usr/share/glib-2.0/schemas"]);
+    if let Some(c) = find_compile_schemas() {
+        try_exec(&[c.as_str(), "/usr/share/glib-2.0/schemas"]);
     }
 
     // 4. gdk-pixbuf loaders cache (PNG/SVG decoding)
@@ -924,6 +942,7 @@ mod tests {
             "geany",
             "libreoffice",
             "gimp",
+            "evince",
         ] {
             let e = ENTRIES.iter().find(|e| e.id == id).unwrap();
             assert!(e.steps.iter().any(|s| matches!(s, Step::GtkFixup)), "{}", id);
