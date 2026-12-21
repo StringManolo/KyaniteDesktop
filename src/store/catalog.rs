@@ -144,6 +144,8 @@ const FIREFOX_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nN
 // DB Browser for SQLite (Qt5) on Kyanite: its window never shows while Qt
 // sets up OpenGL (there is no GPU in proot), so the OpenGL integration is off.
 const SQLITEBROWSER_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=DB Browser for SQLite\nComment=SQLite database editor\nExec=env QT_XCB_GL_INTEGRATION=none sqlitebrowser %f\nTerminal=false\nIcon=sqlitebrowser\nCategories=Development;Database;\nMimeType=application/vnd.sqlite3;application/x-sqlite3;\n";
+// Wireshark (Qt) on Kyanite: OpenGL integration off, as for DB Browser.
+const WIRESHARK_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Wireshark\nComment=Network protocol analyzer\nExec=env QT_XCB_GL_INTEGRATION=none wireshark %f\nTerminal=false\nIcon=org.wireshark.Wireshark\nCategories=Network;Security;\nMimeType=application/vnd.tcpdump.pcap;application/x-pcapng;\n";
 // Spotify: web player in a Chromium app window (there is no official client
 // for arm64). Same flags as the Chromium launchers; own profile so the login
 // is kept. The icon is downloaded next to the launcher (the store shows the
@@ -559,6 +561,42 @@ pub static ENTRIES: &[Entry] = &[
         arches: &[],
         steps: &[Step::Update, Step::Install(&["filezilla"]), Step::GtkFixup],
         uninstall: &[Step::Remove(&["filezilla"])],
+    },
+    Entry {
+        id: "wireshark",
+        icon: include_bytes!("../../assets/store/wireshark.png"),
+        name: "Wireshark",
+        summary: "Open and analyse network captures. Live capture may not work without real root.",
+        category: "Security",
+        desktop: "org.wireshark.Wireshark.desktop",
+        package: "wireshark",
+        version_hint: "",
+        backends: BOTH,
+        arches: &[],
+        steps: &[
+            Step::Update,
+            // xdg-mime needs awk
+            Step::Install(&["mawk", "wireshark", "xdg-utils"]),
+            Step::GtkFixup,
+            Step::On(Backend::Kpkg, &Step::Write {
+                path: "~/.local/share/applications/org.wireshark.Wireshark.desktop",
+                content: WIRESHARK_DESKTOP,
+                only_root: false,
+            }),
+            Step::Run(&[
+                "xdg-mime",
+                "default",
+                "org.wireshark.Wireshark.desktop",
+                "application/vnd.tcpdump.pcap",
+                "application/x-pcapng",
+            ]),
+        ],
+        // older Debian keeps the window in wireshark-qt
+        uninstall: &[
+            Step::Remove(&["wireshark"]),
+            Step::Optional(&Step::Remove(&["wireshark-qt"])),
+            Step::RemovePath("~/.local/share/applications/org.wireshark.Wireshark.desktop"),
+        ],
     },
     Entry {
         id: "gimp",
