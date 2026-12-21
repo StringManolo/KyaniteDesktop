@@ -9,6 +9,7 @@
 
 - Add more themes and allow to swap them
 
+- Allow https://dl.google.com/linux/direct/google-chrome-stable_current_arm64.deb to install Chrome from the store (not available on debian repos)
 
 - Add a default galery
 

@@ -103,6 +103,14 @@ pub const CATEGORIES: [&str; 6] = [
 
 const BOTH: &[Backend] = &[Backend::Apt, Backend::Kpkg];
 const APT: &[Backend] = &[Backend::Apt];
+const KPKG: &[Backend] = &[Backend::Kpkg];
+
+// VS Code: the official tarball of Microsoft. The launcher runs the `code`
+// binary itself (bin/code is a shell script). --no-sandbox and --disable-gpu
+// for the same reasons as Chromium.
+const VSCODE_X64: &str = "https://update.code.visualstudio.com/latest/linux-x64/stable";
+const VSCODE_ARM64: &str = "https://update.code.visualstudio.com/latest/linux-arm64/stable";
+const VSCODE_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Visual Studio Code\nComment=Code editor\nExec={home}/.local/opt/vscode/code --no-sandbox --disable-gpu --user-data-dir={home}/.vscode-data %F\nTerminal=false\nIcon={home}/.local/opt/vscode/resources/app/resources/linux/code.png\nCategories=Development;IDE;\nMimeType=text/plain;inode/directory;\nStartupWMClass=Code\n";
 
 // Burp Suite Community: the official Linux installer of PortSwigger (it brings
 // its own Java). Debian does not package it. If PortSwigger changes the URLs,
@@ -161,6 +169,63 @@ pub static ENTRIES: &[Entry] = &[
             },
         ],
         uninstall: &[Step::Remove(&["scite"])],
+    },
+    Entry {
+        id: "vscode",
+        icon: include_bytes!("../../assets/store/vscode.png"),
+        name: "Visual Studio Code",
+        summary: "Code editor from Microsoft. Official build, downloaded from Microsoft.",
+        category: "Development",
+        desktop: "vscode.desktop",
+        package: "",
+        version_hint: "latest",
+        // Kyanite only: the recipe removes tar, never do that with apt
+        backends: KPKG,
+        arches: &["x86_64", "aarch64"],
+        steps: &[
+            Step::Update,
+            // reinstall tar first, or unpacking VS Code fails
+            Step::Optional(&Step::RunRoot(&["kpkg", "del", "tar", "--force"])),
+            Step::Install(&["tar"]),
+            Step::Install(&[
+                "curl",
+                "ca-certificates",
+                "gzip",
+                "libgtk-3-0t64",
+                "libnss3",
+                "libgbm1",
+                "libasound2t64",
+                "libxkbfile1",
+                "libsecret-1-0",
+                "xdg-utils",
+            ]),
+            Step::GtkFixup,
+            Step::Download {
+                urls: &[("x86_64", VSCODE_X64), ("aarch64", VSCODE_ARM64)],
+                dest: "~/.cache/kyanite-store/vscode.tar.gz",
+            },
+            Step::RemovePath("~/.local/opt/vscode"),
+            Step::Run(&["mkdir", "-p", "~/.local/opt/vscode"]),
+            Step::Run(&[
+                "tar",
+                "-xzf",
+                "~/.cache/kyanite-store/vscode.tar.gz",
+                "-C",
+                "~/.local/opt/vscode",
+                "--strip-components=1",
+            ]),
+            Step::Write {
+                path: "~/.local/share/applications/vscode.desktop",
+                content: VSCODE_DESKTOP,
+                only_root: false,
+            },
+            Step::RemovePath("~/.cache/kyanite-store/vscode.tar.gz"),
+        ],
+        uninstall: &[
+            Step::RemovePath("~/.local/opt/vscode"),
+            Step::RemovePath("~/.local/share/applications/vscode.desktop"),
+            Step::RemovePath("~/.cache/kyanite-store/vscode.tar.gz"),
+        ],
     },
     Entry {
         id: "firefox-esr",
