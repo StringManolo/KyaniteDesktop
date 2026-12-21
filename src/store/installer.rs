@@ -398,7 +398,9 @@ fn run_step(backend: Backend, step: &Step, note: &mut dyn FnMut(bool)) -> Result
             content,
             only_root,
         } => {
-            if *only_root && util::uid() != 0 {
+            // With an agent the desktop is outside proot (its uid is the one of
+            // the Android app) and the programs run inside it as root.
+            if *only_root && util::uid() != 0 && !agent::configured() {
                 return Ok(());
             }
             write_file(&expand(path), &expand(content))
