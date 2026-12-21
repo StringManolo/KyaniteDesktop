@@ -410,6 +410,36 @@ pub static ENTRIES: &[Entry] = &[
         uninstall: &[Step::Remove(&["evince"])],
     },
     Entry {
+        id: "xarchiver",
+        icon: include_bytes!("../../assets/store/xarchiver.png"),
+        name: "Xarchiver",
+        summary: "Open, create and extract ZIP, 7z and other compressed files.",
+        category: "Office",
+        desktop: "xarchiver.desktop",
+        package: "xarchiver",
+        version_hint: "",
+        backends: BOTH,
+        arches: &[],
+        steps: &[
+            Step::Update,
+            // xdg-mime needs awk
+            Step::Install(&["mawk", "xarchiver", "unzip", "7zip", "xdg-utils"]),
+            Step::GtkFixup,
+            Step::Run(&[
+                "xdg-mime",
+                "default",
+                "xarchiver.desktop",
+                "application/zip",
+                "application/x-7z-compressed",
+                "application/x-tar",
+                "application/x-compressed-tar",
+                "application/x-xz-compressed-tar",
+            ]),
+        ],
+        // unzip stays: Spotify (Widevine) uses it
+        uninstall: &[Step::Remove(&["xarchiver"])],
+    },
+    Entry {
         id: "gimp",
         icon: include_bytes!("../../assets/store/gimp.png"),
         name: "GIMP",

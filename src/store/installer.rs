@@ -943,6 +943,7 @@ mod tests {
             "libreoffice",
             "gimp",
             "evince",
+            "xarchiver",
         ] {
             let e = ENTRIES.iter().find(|e| e.id == id).unwrap();
             assert!(e.steps.iter().any(|s| matches!(s, Step::GtkFixup)), "{}", id);
