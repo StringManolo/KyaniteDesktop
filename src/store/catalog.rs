@@ -145,6 +145,12 @@ const FIREFOX_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nN
 // embedded one before the install).
 const SPOTIFY_ICON_URL: &str = "https://raw.githubusercontent.com/StringManolo/KyaniteDesktop/main/assets/store/spotify.png";
 const SPOTIFY_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Spotify\nComment=Music streaming\nExec=chromium --no-sandbox --disable-gpu --user-data-dir={home}/.spotify-web --app=https://open.spotify.com\nTerminal=false\nIcon={home}/.local/share/icons/kyanite-store/spotify.png\nCategories=Network;AudioVideo;Audio;Player;\nStartupWMClass=open.spotify.com\n";
+// GitKraken: official tarball (arm64 is a "preview" build for now). The page
+// www.gitkraken.com/download/linux-gzip-arm is only HTML, this is the real
+// file. The launcher registers gitkraken:// so the browser login can return.
+const GITKRAKEN_ARM64: &str = "https://api.gitkraken.dev/releases/production/linux/arm64/active/gitkraken-aarch64.tar.gz";
+const GITKRAKEN_ICON_URL: &str = "https://raw.githubusercontent.com/StringManolo/KyaniteDesktop/main/assets/store/gitkraken.png";
+const GITKRAKEN_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=GitKraken\nComment=Git client\nExec={home}/.local/opt/gitkraken/gitkraken --no-sandbox --disable-gpu %U\nTerminal=false\nIcon={home}/.local/share/icons/kyanite-store/gitkraken.png\nCategories=Development;RevisionControl;\nMimeType=x-scheme-handler/gitkraken;\nStartupWMClass=GitKraken\n";
 const BURP_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Burp Suite Community\nComment=Web security testing\nExec={home}/BurpSuite/BurpSuiteCommunity\nTerminal=false\nIcon={home}/BurpSuite/.install4j/BurpSuiteCommunity.png\nCategories=Network;Security;\n";
 
 pub static ENTRIES: &[Entry] = &[
@@ -447,6 +453,76 @@ pub static ENTRIES: &[Entry] = &[
             Step::RemovePath("~/.local/share/applications/spotify.desktop"),
             Step::RemovePath("~/.local/share/icons/kyanite-store/spotify.png"),
             Step::RemovePath("~/.spotify-web"),
+        ],
+    },
+    Entry {
+        id: "gitkraken",
+        icon: include_bytes!("../../assets/store/gitkraken.png"),
+        name: "GitKraken",
+        summary: "Graphical Git client. Official build from GitKraken (arm64 preview). Needs a GitKraken account.",
+        category: "Development",
+        desktop: "gitkraken.desktop",
+        package: "",
+        version_hint: "latest",
+        // Kyanite only: the recipe reinstalls tar, never do that with apt
+        backends: KPKG,
+        arches: &["aarch64"],
+        steps: &[
+            Step::Update,
+            // same as VS Code: reinstall tar first, or unpacking can fail
+            Step::Optional(&Step::RunRoot(&["kpkg", "del", "tar", "--force"])),
+            Step::Install(&["tar"]),
+            Step::Install(&[
+                "curl",
+                "ca-certificates",
+                "gzip",
+                "git",
+                "libgtk-3-0t64",
+                "libnss3",
+                "libgbm1",
+                "libasound2t64",
+                "libxkbfile1",
+                "libsecret-1-0",
+                "xdg-utils",
+            ]),
+            Step::GtkFixup,
+            Step::Download {
+                urls: &[("aarch64", GITKRAKEN_ARM64)],
+                dest: "~/.cache/kyanite-store/gitkraken.tar.gz",
+            },
+            Step::RemovePath("~/.local/opt/gitkraken"),
+            Step::Run(&["mkdir", "-p", "~/.local/opt"]),
+            // the tarball holds a gitkraken/ folder
+            Step::Run(&[
+                "tar",
+                "-xzf",
+                "~/.cache/kyanite-store/gitkraken.tar.gz",
+                "-C",
+                "~/.local/opt",
+            ]),
+            Step::Run(&["mkdir", "-p", "~/.local/share/icons/kyanite-store"]),
+            Step::Download {
+                urls: &[("*", GITKRAKEN_ICON_URL)],
+                dest: "~/.local/share/icons/kyanite-store/gitkraken.png",
+            },
+            Step::Write {
+                path: "~/.local/share/applications/gitkraken.desktop",
+                content: GITKRAKEN_DESKTOP,
+                only_root: false,
+            },
+            Step::Optional(&Step::Run(&[
+                "xdg-mime",
+                "default",
+                "gitkraken.desktop",
+                "x-scheme-handler/gitkraken",
+            ])),
+            Step::RemovePath("~/.cache/kyanite-store/gitkraken.tar.gz"),
+        ],
+        uninstall: &[
+            Step::RemovePath("~/.local/opt/gitkraken"),
+            Step::RemovePath("~/.local/share/applications/gitkraken.desktop"),
+            Step::RemovePath("~/.local/share/icons/kyanite-store/gitkraken.png"),
+            Step::RemovePath("~/.cache/kyanite-store/gitkraken.tar.gz"),
         ],
     },
 ];
