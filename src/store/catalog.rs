@@ -114,11 +114,13 @@ const BURP_ARM64: &str = "https://portswigger.net/burp/releases/startdownload?pr
 const CHROME_DEB: &str = "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb";
 
 // Chromium-based browsers refuse to start as root without --no-sandbox, and
-// the desktop of Kyanite runs as root inside proot. A launcher in
+// the desktop of Kyanite runs as root inside proot. --disable-gpu: there is no
+// GPU in proot, Chromium only works (YouTube included) with software rendering.
+// A launcher in
 // ~/.local/share/applications replaces the one of the package (same file
 // name) and is only written when running as root.
-const CHROMIUM_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Chromium\nComment=Web browser\nExec=chromium --no-sandbox %U\nTerminal=false\nIcon=chromium\nCategories=Network;WebBrowser;\nMimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;\n";
-const CHROME_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Google Chrome\nComment=Web browser\nExec=/usr/bin/google-chrome-stable --no-sandbox %U\nTerminal=false\nIcon=google-chrome\nCategories=Network;WebBrowser;\nMimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;\n";
+const CHROMIUM_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Chromium\nComment=Web browser\nExec=chromium --no-sandbox --disable-gpu %U\nTerminal=false\nIcon=chromium\nCategories=Network;WebBrowser;\nMimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;\n";
+const CHROME_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Google Chrome\nComment=Web browser\nExec=/usr/bin/google-chrome-stable --no-sandbox --disable-gpu %U\nTerminal=false\nIcon=google-chrome\nCategories=Network;WebBrowser;\nMimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;\n";
 const BURP_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Burp Suite Community\nComment=Web security testing\nExec={home}/BurpSuite/BurpSuiteCommunity\nTerminal=false\nIcon={home}/BurpSuite/.install4j/BurpSuiteCommunity.png\nCategories=Network;Security;\n";
 
 pub static ENTRIES: &[Entry] = &[
@@ -136,6 +138,7 @@ pub static ENTRIES: &[Entry] = &[
         steps: &[
             Step::Update,
             Step::Install(&["mawk", "scite", "xdg-utils"]),
+            Step::GtkFixup,
             Step::Run(&[
                 "xdg-mime",
                 "default",
@@ -166,7 +169,7 @@ pub static ENTRIES: &[Entry] = &[
         version_hint: "",
         backends: BOTH,
         arches: &[],
-        steps: &[Step::Update, Step::Install(&["firefox-esr"])],
+        steps: &[Step::Update, Step::Install(&["firefox-esr"]), Step::GtkFixup],
         uninstall: &[Step::Remove(&["firefox-esr"])],
     },
     Entry {
@@ -183,6 +186,7 @@ pub static ENTRIES: &[Entry] = &[
         steps: &[
             Step::Update,
             Step::Install(&["chromium"]),
+            Step::GtkFixup,
             Step::Write {
                 path: "~/.local/share/applications/chromium.desktop",
                 content: CHROMIUM_DESKTOP,
@@ -214,6 +218,7 @@ pub static ENTRIES: &[Entry] = &[
                 "-y",
                 "~/.cache/kyanite-store/google-chrome.deb",
             ]),
+            Step::GtkFixup,
             Step::Write {
                 path: "~/.local/share/applications/google-chrome.desktop",
                 content: CHROME_DESKTOP,
@@ -233,7 +238,7 @@ pub static ENTRIES: &[Entry] = &[
         version_hint: "",
         backends: BOTH,
         arches: &[],
-        steps: &[Step::Update, Step::Install(&["thunderbird"])],
+        steps: &[Step::Update, Step::Install(&["thunderbird"]), Step::GtkFixup],
         uninstall: &[Step::Remove(&["thunderbird"])],
     },
     Entry {
@@ -264,6 +269,7 @@ pub static ENTRIES: &[Entry] = &[
         steps: &[
             Step::Update,
             Step::Install(&["libreoffice-writer", "libreoffice-calc"]),
+            Step::GtkFixup,
         ],
         uninstall: &[Step::Remove(&["libreoffice-writer", "libreoffice-calc"])],
     },

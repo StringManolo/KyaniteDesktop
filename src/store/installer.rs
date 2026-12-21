@@ -785,9 +785,18 @@ mod tests {
     }
 
     #[test]
-    fn gimp_and_geany_run_the_gtk_fixup() {
+    fn gtk_apps_run_the_gtk_fixup() {
         use super::super::catalog::{Step, ENTRIES};
-        for id in ["gimp", "geany"] {
+        for id in [
+            "scite",
+            "firefox-esr",
+            "chromium",
+            "chrome",
+            "thunderbird",
+            "geany",
+            "libreoffice",
+            "gimp",
+        ] {
             let e = ENTRIES.iter().find(|e| e.id == id).unwrap();
             assert!(e.steps.iter().any(|s| matches!(s, Step::GtkFixup)), "{}", id);
         }

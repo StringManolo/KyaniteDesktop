@@ -9,6 +9,9 @@
 
 - Add more themes and allow to swap them
 
+
+- Add a default galery
+
 - Set real wallpaper timming
 - Integrate graphic server like termux:x11 on kyaniteAndroid (launch a separate window just for graphic frol withit the sh script)
 - Xterm apparence + window title

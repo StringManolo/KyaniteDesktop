@@ -251,6 +251,23 @@ pub fn is_store_command(argv: &[String]) -> bool {
     argv.len() == 2 && argv[0] == "kyanite-desktop" && argv[1] == "store"
 }
 
+/// Variables every program started by the desktop gets unless the
+/// environment already sets them.
+///
+/// `GDK_GL=disable`: once Mesa/libGL is installed (Chromium pulls it in), GTK3
+/// probes OpenGL (GLX/DRI3) when it opens the display. In proot there is no
+/// GPU and no shared memory (shmget), so the probe blocks forever and the app
+/// never shows a window (SciTE after installing Chromium).
+const DEFAULT_ENV: &[(&str, &str)] = &[("GDK_GL", "disable")];
+
+pub(crate) fn apply_default_env(cmd: &mut Command) {
+    for (k, v) in DEFAULT_ENV {
+        if std::env::var_os(k).is_none() {
+            cmd.env(k, v);
+        }
+    }
+}
+
 /// Run a program: through the launch agent when one is configured (native
 /// desktop outside the rootfs), otherwise directly.
 pub fn spawn(argv: &[String], cwd: Option<&str>) {
@@ -295,6 +312,7 @@ pub fn run_wait(argv: &[String], cwd: Option<&str>) -> Result<(i32, String), Str
     cmd.args(&argv[1..])
         .env("DEBIAN_FRONTEND", "noninteractive")
         .stdin(Stdio::null());
+    apply_default_env(&mut cmd);
     if let Some(d) = cwd {
         cmd.current_dir(d);
     }
@@ -339,6 +357,7 @@ pub fn spawn_local(argv: &[String], cwd: Option<&str>) {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    apply_default_env(&mut cmd);
     cmd.process_group(0);
     if let Some(d) = cwd {
         cmd.current_dir(d);
@@ -370,5 +389,41 @@ mod tests {
         assert_eq!(tail_of("a\n\nb\nc\nd\n", 2, 100), "c | d");
         assert_eq!(tail_of("", 3, 10), "");
         assert_eq!(tail_of("0123456789", 1, 4), "6789");
+    }
+}
+
+#[cfg(test)]
+mod env_tests {
+    use super::*;
+
+    fn gdk_gl(cmd: &Command) -> Option<Option<String>> {
+        cmd.get_envs()
+            .find(|(k, _)| *k == "GDK_GL")
+            .map(|(_, v)| v.map(|v| v.to_string_lossy().to_string()))
+    }
+
+    #[test]
+    fn children_get_gdk_gl_disable_unless_already_set_and_see_it() {
+        // single test: it changes the process environment
+        std::env::remove_var("GDK_GL");
+        let mut c = Command::new("true");
+        apply_default_env(&mut c);
+        assert_eq!(gdk_gl(&c), Some(Some("disable".to_string())));
+
+        std::env::set_var("GDK_GL", "always");
+        let mut c = Command::new("true");
+        apply_default_env(&mut c);
+        assert_eq!(gdk_gl(&c), None, "an explicit GDK_GL must be respected");
+        std::env::remove_var("GDK_GL");
+
+        // and a real child process sees it
+        let out = std::env::temp_dir().join(format!("kyanite-env-test-{}", std::process::id()));
+        let _ = std::fs::remove_file(&out);
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", &format!("echo $GDK_GL > {}", out.display())]);
+        apply_default_env(&mut cmd);
+        assert!(cmd.status().unwrap().success());
+        assert_eq!(std::fs::read_to_string(&out).unwrap().trim(), "disable");
+        let _ = std::fs::remove_file(&out);
     }
 }

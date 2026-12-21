@@ -226,12 +226,14 @@ fn supervise_openbox(cmdline: String, pid: Arc<AtomicI32>, stop: Arc<AtomicBool>
                 break;
             }
             starts.push(Instant::now());
-            let child = Command::new(&argv[0])
-                .args(&argv[1..])
+            let mut cmd = Command::new(&argv[0]);
+            cmd.args(&argv[1..])
                 .stdin(Stdio::null())
                 .stdout(open_log("openbox"))
-                .stderr(open_log("openbox"))
-                .spawn();
+                .stderr(open_log("openbox"));
+            // programs started from openbox menus and keys inherit this
+            crate::apps::apply_default_env(&mut cmd);
+            let child = cmd.spawn();
             match child {
                 Ok(mut c) => {
                     pid.store(c.id() as i32, Ordering::SeqCst);
@@ -266,6 +268,7 @@ fn start_terminal(cfg: &Config) -> Option<i32> {
         cmd.args(["-geometry", "80x24+10+40"]);
     }
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(open_log("terminal"));
+    crate::apps::apply_default_env(&mut cmd);
     match cmd.spawn() {
         Ok(mut c) => {
             let pid = c.id() as i32;
