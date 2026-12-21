@@ -5,4 +5,5 @@ PNG renders (128 px) of the SVG icons of the
 (GPL-3.0): vscode (visual-studio-code), firefox-esr, chromium, chrome (google-chrome), thunderbird, geany, gimp,
 libreoffice (libreoffice-writer), evince, xarchiver (ark), ristretto, mpv, sqlitebrowser, filezilla, wireshark, burpsuite, spotify (spotify-client) and gitkraken.
 `scite.png` is `SciTEIco.png` of the SciTE project (resized to 128 px, see the Debian package `scite`).
+`zap.png` is `resource/zap128x128.png` of ZAP (Apache-2.0).
 The names and logos belong to their respective owners.

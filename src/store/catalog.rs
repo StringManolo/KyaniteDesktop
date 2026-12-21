@@ -146,6 +146,13 @@ const FIREFOX_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nN
 const SQLITEBROWSER_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=DB Browser for SQLite\nComment=SQLite database editor\nExec=env QT_XCB_GL_INTEGRATION=none sqlitebrowser %f\nTerminal=false\nIcon=sqlitebrowser\nCategories=Development;Database;\nMimeType=application/vnd.sqlite3;application/x-sqlite3;\n";
 // Wireshark (Qt) on Kyanite: OpenGL integration off, as for DB Browser.
 const WIRESHARK_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Wireshark\nComment=Network protocol analyzer\nExec=env QT_XCB_GL_INTEGRATION=none wireshark %f\nTerminal=false\nIcon=org.wireshark.Wireshark\nCategories=Network;Security;\nMimeType=application/vnd.tcpdump.pcap;application/x-pcapng;\n";
+// ZAP: the "Core" package of the official releases (add-ons are added from
+// inside ZAP). Java runs the jar directly, zap.sh is a shell script. To
+// update, change the version in these lines.
+const ZAP_URL: &str = "https://github.com/zaproxy/zaproxy/releases/download/v2.17.1/ZAP_2.17.1_Core.zip";
+const ZAP_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=ZAP\nComment=Web security testing\nExec=java -jar {home}/.local/opt/ZAP_2.17.1/zap-2.17.1.jar\nTerminal=false\nIcon={home}/.local/share/icons/kyanite-store/zap128x128.png\nCategories=Network;Security;\n";
+// kpkg runs no maintainer scripts, so nothing creates the `java` command
+const JAVA_LINK: &str = "for j in /usr/lib/jvm/java-21-openjdk-*/bin/java; do ln -sf $j /usr/local/bin/java; done";
 // Spotify: web player in a Chromium app window (there is no official client
 // for arm64). Same flags as the Chromium launchers; own profile so the login
 // is kept. The icon is downloaded next to the launcher (the store shows the
@@ -671,6 +678,57 @@ pub static ENTRIES: &[Entry] = &[
             }),
         ],
         uninstall: &[Step::RemovePath("~/BurpSuite"), Step::RemovePath("~/.local/share/applications/burpsuite.desktop"), Step::RemovePath("~/.cache/kyanite-store/burpsuite-installer.sh")],
+    },
+    Entry {
+        id: "zap",
+        icon: include_bytes!("../../assets/store/zap.png"),
+        name: "ZAP",
+        summary: "Web security proxy and scanner. Official build. Needs Java, large download.",
+        category: "Security",
+        desktop: "zap.desktop",
+        package: "",
+        version_hint: "2.17.1",
+        // Kyanite only: the Java package name and link are those tested there
+        backends: KPKG,
+        arches: &["x86_64", "aarch64"],
+        steps: &[
+            Step::Update,
+            // the full JRE: the headless one cannot open windows
+            Step::Install(&["openjdk-21-jre", "curl", "ca-certificates", "unzip"]),
+            Step::RunRoot(&["sh", "-c", JAVA_LINK]),
+            Step::GtkFixup,
+            Step::Download {
+                urls: &[("*", ZAP_URL)],
+                dest: "~/.cache/kyanite-store/zap.zip",
+            },
+            Step::RemovePath("~/.local/opt/ZAP_2.17.1"),
+            Step::Run(&["mkdir", "-p", "~/.local/opt", "~/.local/share/icons/kyanite-store"]),
+            // the zip holds a ZAP_2.17.1/ folder
+            Step::Run(&["unzip", "-q", "-o", "~/.cache/kyanite-store/zap.zip", "-d", "~/.local/opt"]),
+            // the icon is inside the jar
+            Step::Run(&[
+                "unzip",
+                "-j",
+                "-o",
+                "~/.local/opt/ZAP_2.17.1/zap-2.17.1.jar",
+                "resource/zap128x128.png",
+                "-d",
+                "~/.local/share/icons/kyanite-store",
+            ]),
+            Step::Write {
+                path: "~/.local/share/applications/zap.desktop",
+                content: ZAP_DESKTOP,
+                only_root: false,
+            },
+            Step::RemovePath("~/.cache/kyanite-store/zap.zip"),
+        ],
+        // ~/.ZAP (sessions, settings, add-ons) and Java stay
+        uninstall: &[
+            Step::RemovePath("~/.local/opt/ZAP_2.17.1"),
+            Step::RemovePath("~/.local/share/applications/zap.desktop"),
+            Step::RemovePath("~/.local/share/icons/kyanite-store/zap128x128.png"),
+            Step::RemovePath("~/.cache/kyanite-store/zap.zip"),
+        ],
     },
     Entry {
         id: "spotify",
