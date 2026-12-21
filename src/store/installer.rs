@@ -411,6 +411,13 @@ fn run_step(backend: Backend, step: &Step, note: &mut dyn FnMut(bool)) -> Result
             }
             Ok(())
         }
+        Step::On(only, inner) => {
+            if *only == backend {
+                run_step(backend, inner, note)
+            } else {
+                Ok(())
+            }
+        }
         Step::GtkFixup => {
             gtk_fixup(backend);
             Ok(())

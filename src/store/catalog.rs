@@ -59,6 +59,8 @@ pub enum Step {
     /// Run another step but never fail the install because of it: an error
     /// is written to the store log and the next step runs anyway.
     Optional(&'static Step),
+    /// Run another step only when the store uses this backend.
+    On(Backend, &'static Step),
     /// Make GTK3 apps work in the rootfs (kpkg runs no maintainer scripts):
     /// GTK/pixbuf/icon dependencies, GSettings schemas, pixbuf loaders cache,
     /// icon caches, MIME database and /etc/machine-id. Every part is
@@ -152,6 +154,14 @@ const GITKRAKEN_ARM64: &str = "https://api.gitkraken.dev/releases/production/lin
 const GITKRAKEN_ICON_URL: &str = "https://raw.githubusercontent.com/StringManolo/KyaniteDesktop/main/assets/store/gitkraken.png";
 const GITKRAKEN_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=GitKraken\nComment=Git client\nExec={home}/.local/opt/gitkraken/gitkraken --no-sandbox --disable-gpu %U\nTerminal=false\nIcon={home}/.local/share/icons/kyanite-store/gitkraken.png\nCategories=Development;RevisionControl;\nMimeType=x-scheme-handler/gitkraken;\nStartupWMClass=GitKraken\n";
 const BURP_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Burp Suite Community\nComment=Web security testing\nExec={home}/BurpSuite/BurpSuiteCommunity\nTerminal=false\nIcon={home}/BurpSuite/.install4j/BurpSuiteCommunity.png\nCategories=Network;Security;\n";
+// Kyanite (kpkg): the shell is brush, so the launcher script is given to it.
+const BURP_DESKTOP_KPKG: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Burp Suite Community\nComment=Web security testing\nExec=brush {home}/BurpSuite/BurpSuiteCommunity\nTerminal=false\nIcon={home}/BurpSuite/.install4j/BurpSuiteCommunity.png\nCategories=Network;Security;\n";
+// The installer is a shell script with binary data appended. brush reads a
+// whole script file as UTF-8 and fails, so it gets only the text part with
+// -c, with the installer as $0 (it unpacks the data from that file).
+const BURP_BRUSH_INSTALL: &str = r#"f="$1"; shift; exec brush -c "$(sed '/^exit \$returnCode/q' "$f")" "$f" "$@""#;
+// The JNA of Burp loads "libudev.so", only libudev.so.1 is installed.
+const BURP_LIBUDEV_LINK: &str = "d=/usr/lib/$(uname -m)-linux-gnu; [ -e $d/libudev.so ] || ln -s libudev.so.1 $d/libudev.so";
 
 pub static ENTRIES: &[Entry] = &[
     Entry {
@@ -401,23 +411,45 @@ pub static ENTRIES: &[Entry] = &[
         backends: BOTH,
         arches: &["x86_64", "aarch64"],
         steps: &[
+            Step::Update,
+            // the tar of the image cannot unpack the installer: reinstall it
+            Step::On(Backend::Kpkg, &Step::Optional(&Step::RunRoot(&["kpkg", "del", "tar", "--force"]))),
+            Step::On(Backend::Kpkg, &Step::Install(&["tar"])),
+            // libraries of the bundled Java
+            Step::Install(&["libxtst6", "libxext6", "libxrender1", "libxi6", "fontconfig", "libfreetype6", "libudev1"]),
+            Step::RunRoot(&["sh", "-c", BURP_LIBUDEV_LINK]),
             Step::Download {
                 urls: &[("x86_64", BURP_X64), ("aarch64", BURP_ARM64)],
                 dest: "~/.cache/kyanite-store/burpsuite-installer.sh",
             },
-            Step::Run(&["chmod", "+x", "~/.cache/kyanite-store/burpsuite-installer.sh"]),
             // install4j unattended mode: -q (no questions), -dir (target folder)
-            Step::Run(&[
+            Step::On(Backend::Kpkg, &Step::Run(&[
+                "brush",
+                "-c",
+                BURP_BRUSH_INSTALL,
+                "burp-install",
                 "~/.cache/kyanite-store/burpsuite-installer.sh",
                 "-q",
                 "-dir",
                 "~/BurpSuite",
-            ]),
-            Step::Write {
+            ])),
+            Step::On(Backend::Apt, &Step::Run(&[
+                "sh",
+                "~/.cache/kyanite-store/burpsuite-installer.sh",
+                "-q",
+                "-dir",
+                "~/BurpSuite",
+            ])),
+            Step::On(Backend::Kpkg, &Step::Write {
+                path: "~/.local/share/applications/burpsuite.desktop",
+                content: BURP_DESKTOP_KPKG,
+                only_root: false,
+            }),
+            Step::On(Backend::Apt, &Step::Write {
                 path: "~/.local/share/applications/burpsuite.desktop",
                 content: BURP_DESKTOP,
                 only_root: false,
-            },
+            }),
         ],
         uninstall: &[Step::RemovePath("~/BurpSuite"), Step::RemovePath("~/.local/share/applications/burpsuite.desktop"), Step::RemovePath("~/.cache/kyanite-store/burpsuite-installer.sh")],
     },
@@ -553,6 +585,7 @@ impl Step {
             Step::Remove(_) => "Removing packages".to_string(),
             Step::RemovePath(_) => "Removing files".to_string(),
             Step::Run(a) | Step::RunRoot(a) => match a.first() {
+                _ if a.iter().any(|p| p.ends_with("installer.sh")) => "Running the installer".to_string(),
                 Some(p) if p.ends_with("xdg-mime") || *p == "xdg-mime" => {
                     "Setting default application".to_string()
                 }
@@ -564,6 +597,7 @@ impl Step {
             Step::Optional(s) => s.label(),
             Step::GtkFixup => "Preparing the graphical libraries".to_string(),
             Step::Widevine => "Installing Widevine (DRM)".to_string(),
+            Step::On(_, inner) => inner.label(),
         }
     }
 }
