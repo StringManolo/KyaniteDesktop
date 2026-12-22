@@ -1026,6 +1026,12 @@ pub static ENTRIES: &[Entry] = &[
                 urls: &[("aarch64", "https://github.com/StringManolo/KyaniteDesktop/releases/download/store-kvncs/kvncs-aarch64"), ("arm", "https://github.com/StringManolo/KyaniteDesktop/releases/download/store-kvncs/kvncs-armv7")],
                 dest: "~/.local/opt/kvncs/kvncs",
             },
+            Step::Download {
+                urls: &[("aarch64", "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64"),
+                    ("arm", "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm")],
+                dest: "~/.local/opt/kvncs/cloudflared",
+            },
+            Step::Run(&["chmod", "+x", "~/.local/opt/kvncs/cloudflared"]),
             Step::Run(&["chmod", "+x", "~/.local/opt/kvncs/kvncs"]),
             Step::Download {
                 urls: &[("*", "https://raw.githubusercontent.com/StringManolo/KyaniteDesktop/main/assets/store/kvncs.png")],
