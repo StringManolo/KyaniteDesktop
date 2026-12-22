@@ -1,0 +1,15 @@
+[package]
+name = "kvncs"
+version = "1.0.0"
+edition = "2021"
+
+[dependencies]
+x11rb = "0.13"
+fontdue = "=0.9.3"
+
+[profile.release]
+strip = true
+lto = true
+opt-level = "s"
+
+[workspace]

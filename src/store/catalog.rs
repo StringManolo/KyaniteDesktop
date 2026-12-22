@@ -201,6 +201,8 @@ const OFFICE_BLAS_LINKS: &str = "d=/usr/lib/$(uname -m)-linux-gnu; for n in lapa
 // share/registry/main.xcd is a link to /etc, the real file is in .registry.
 const OFFICE_MAIN_XCD: &str = "f=/usr/lib/libreoffice/share/.registry/main.xcd; d=/etc/libreoffice/registry; mkdir -p $d && cp -f $f $d/main.xcd";
 
+const KVNCS_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=KyaniteDesktop VNC Server\nComment=Share this desktop over VNC\nExec={home}/.local/opt/kvncs/kvncs\nTerminal=false\nIcon={home}/.local/share/icons/kyanite-store/kvncs.png\nCategories=Network;RemoteAccess;\n";
+
 pub static ENTRIES: &[Entry] = &[
     Entry {
         id: "scite",
@@ -1002,6 +1004,43 @@ pub static ENTRIES: &[Entry] = &[
         uninstall: &[
             Step::Remove(&["remmina", "remmina-plugin-rdp", "remmina-plugin-vnc"]),
             Step::RemovePath("~/.local/share/applications/org.remmina.Remmina.desktop"),
+        ],
+    },
+    Entry {
+        id: "kvncs",
+        icon: include_bytes!("../../assets/store/kvncs.png"),
+        name: "KyaniteDesktop VNC Server",
+        summary: "KVNCS: see and control this desktop from another device over VNC.",
+        category: "Internet",
+        desktop: "kvncs.desktop",
+        package: "",
+        version_hint: "1.0",
+        backends: BOTH,
+        arches: &["aarch64", "arm"],
+        steps: &[
+            Step::Update,
+            Step::On(Backend::Kpkg, &Step::RunRoot(&["kpkg", "add", "mawk", "net-tools", "grep", "xauth", "--force"])),
+            Step::Install(&["x11vnc", "curl", "ca-certificates"]),
+            Step::Run(&["mkdir", "-p", "~/.local/opt/kvncs", "~/.local/share/icons/kyanite-store"]),
+            Step::Download {
+                urls: &[("aarch64", "https://github.com/StringManolo/KyaniteDesktop/releases/download/store-kvncs/kvncs-aarch64"), ("arm", "https://github.com/StringManolo/KyaniteDesktop/releases/download/store-kvncs/kvncs-armv7")],
+                dest: "~/.local/opt/kvncs/kvncs",
+            },
+            Step::Run(&["chmod", "+x", "~/.local/opt/kvncs/kvncs"]),
+            Step::Download {
+                urls: &[("*", "https://raw.githubusercontent.com/StringManolo/KyaniteDesktop/main/assets/store/kvncs.png")],
+                dest: "~/.local/share/icons/kyanite-store/kvncs.png",
+            },
+            Step::Write {
+                path: "~/.local/share/applications/kvncs.desktop",
+                content: KVNCS_DESKTOP,
+                only_root: false,
+            },
+        ],
+        uninstall: &[
+            Step::RemovePath("~/.local/opt/kvncs"),
+            Step::RemovePath("~/.local/share/applications/kvncs.desktop"),
+            Step::RemovePath("~/.local/share/icons/kyanite-store/kvncs.png"),
         ],
     },
 ];

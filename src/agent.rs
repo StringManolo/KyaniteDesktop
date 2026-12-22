@@ -21,7 +21,7 @@ pub fn set_client(path: &str) {
 
 /// The native desktop (outside the rootfs) knows rootfs files by their host path (KYANITE_ROOTFS); the agent runs
 /// inside the rootfs, where the same files are at "/...". Translate such paths.
-fn to_guest(s: &str) -> String {
+pub fn to_guest(s: &str) -> String {
     if let Ok(root) = std::env::var("KYANITE_ROOTFS") {
         let root = root.trim_end_matches('/');
         if !root.is_empty() {

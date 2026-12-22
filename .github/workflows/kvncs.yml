@@ -1,0 +1,31 @@
+name: kvncs
+
+# Builds the KyaniteDesktop VNC Server (static binaries) for the Kyanite Store.
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build (pure Rust, rust-lld links both targets)
+        run: |
+          set -euo pipefail
+          mkdir dist
+          rustup target add aarch64-unknown-linux-musl armv7-unknown-linux-musleabihf
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+          export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=rust-lld
+          for p in aarch64-unknown-linux-musl:aarch64 armv7-unknown-linux-musleabihf:armv7; do
+            cargo build --release --manifest-path kvncs/Cargo.toml --target "${p%:*}"
+            cp "kvncs/target/${p%:*}/release/kvncs" "dist/kvncs-${p#*:}"
+          done
+      - name: Publish in the store-kvncs release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view store-kvncs >/dev/null 2>&1 || gh release create store-kvncs --prerelease \
+            --title "VNC Server for the Kyanite Store" --notes "Built by .github/workflows/kvncs.yml"
+          gh release upload store-kvncs dist/* --clobber

@@ -171,6 +171,16 @@ pub fn expand(s: &str) -> String {
     util::expand_tilde(s).replace("{home}", &util::home())
 }
 
+/// `{home}` in a written file: programs run inside the rootfs, so they need the
+/// guest path; `Icon=` is read by the desktop, outside of it (host path).
+fn expand_content(s: &str) -> String {
+    let host = util::home();
+    let guest = agent::to_guest(&host);
+    s.split_inclusive('\n')
+        .map(|l| l.replace("{home}", if l.starts_with("Icon=") { &host } else { &guest }))
+        .collect()
+}
+
 /// Run a program and wait for it. `root`: it needs root (sudo when we are not).
 pub fn exec(argv: &[String], root: bool) -> Result<(), String> {
     let mut argv = argv.to_vec();
@@ -403,7 +413,7 @@ fn run_step(backend: Backend, step: &Step, note: &mut dyn FnMut(bool)) -> Result
             if *only_root && util::uid() != 0 && !agent::configured() {
                 return Ok(());
             }
-            write_file(&expand(path), &expand(content))
+            write_file(&expand(path), &expand_content(content))
         }
         Step::Optional(inner) => {
             if let Err(e) = run_step(backend, inner, note) {
