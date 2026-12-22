@@ -7,3 +7,4 @@ libreoffice (libreoffice-writer), evince, xarchiver (ark), ristretto, mpv, sqlit
 `scite.png` is `SciTEIco.png` of the SciTE project (resized to 128 px, see the Debian package `scite`).
 `zap.png` is `resource/zap128x128.png` of ZAP (Apache-2.0).
 The names and logos belong to their respective owners.
+`cutter.png` is `src/img/cutter.svg` of [Cutter](https://github.com/rizinorg/cutter) (rendered at 128 px). The Cutter logo belongs to the Cutter project.

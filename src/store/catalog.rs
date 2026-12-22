@@ -165,6 +165,17 @@ const SPOTIFY_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nN
 const GITKRAKEN_ARM64: &str = "https://api.gitkraken.dev/releases/production/linux/arm64/active/gitkraken-aarch64.tar.gz";
 const GITKRAKEN_ICON_URL: &str = "https://raw.githubusercontent.com/StringManolo/KyaniteDesktop/main/assets/store/gitkraken.png";
 const GITKRAKEN_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=GitKraken\nComment=Git client\nExec={home}/.local/opt/gitkraken/gitkraken --no-sandbox --disable-gpu %U\nTerminal=false\nIcon={home}/.local/share/icons/kyanite-store/gitkraken.png\nCategories=Development;RevisionControl;\nMimeType=x-scheme-handler/gitkraken;\nStartupWMClass=GitKraken\n";
+// Cutter (GUI of Rizin): Debian does not package it and there is no official
+// aarch64 build, so .github/workflows/cutter.yml builds it (scripts/build-cutter.sh)
+// and uploads it to the `store-cutter` release of this repo. The tarball is
+// self-contained (Qt 6, Rizin, Graphviz inside, only glibc >= 2.39 from the
+// system) and holds usr/bin/cutter. After running the workflow with a new
+// Cutter tag, change CUTTER_VERSION here (it is only the label of the store).
+const CUTTER_VERSION: &str = "2.5.0";
+const CUTTER_URL: &str = "https://github.com/StringManolo/KyaniteDesktop/releases/download/store-cutter/kyanite-cutter-aarch64.tar.xz";
+const CUTTER_ICON_URL: &str = "https://raw.githubusercontent.com/StringManolo/KyaniteDesktop/main/assets/store/cutter.png";
+// OpenGL integration off, as for the other Qt apps (no GPU in proot).
+const CUTTER_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Cutter\nComment=Reverse engineering platform powered by Rizin\nExec=env QT_XCB_GL_INTEGRATION=none {home}/.local/opt/cutter/usr/bin/cutter %f\nTerminal=false\nIcon={home}/.local/share/icons/kyanite-store/cutter.png\nCategories=Development;Security;\nStartupWMClass=cutter\n";
 const BURP_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Burp Suite Community\nComment=Web security testing\nExec={home}/BurpSuite/BurpSuiteCommunity\nTerminal=false\nIcon={home}/BurpSuite/.install4j/BurpSuiteCommunity.png\nCategories=Network;Security;\n";
 // Kyanite (kpkg): the shell is brush, so the launcher script is given to it.
 const BURP_DESKTOP_KPKG: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Burp Suite Community\nComment=Web security testing\nExec=brush {home}/BurpSuite/BurpSuiteCommunity\nTerminal=false\nIcon={home}/BurpSuite/.install4j/BurpSuiteCommunity.png\nCategories=Network;Security;\n";
@@ -832,6 +843,66 @@ pub static ENTRIES: &[Entry] = &[
             Step::RemovePath("~/.local/share/applications/gitkraken.desktop"),
             Step::RemovePath("~/.local/share/icons/kyanite-store/gitkraken.png"),
             Step::RemovePath("~/.cache/kyanite-store/gitkraken.tar.gz"),
+        ],
+    },
+    Entry {
+        id: "cutter",
+        icon: include_bytes!("../../assets/store/cutter.png"),
+        name: "Cutter",
+        summary: "Reverse engineering GUI powered by Rizin: disassembler, decompiler view, graphs, hex editor. Built by Kyanite (large download).",
+        category: "Security",
+        desktop: "cutter.desktop",
+        package: "",
+        version_hint: CUTTER_VERSION,
+        backends: BOTH,
+        // the tarball is built for aarch64 only (cutter.yml)
+        arches: &["aarch64"],
+        steps: &[
+            Step::Update,
+            // kpkg: same as VS Code, reinstall tar first or unpacking can fail
+            Step::On(Backend::Kpkg, &Step::Optional(&Step::RunRoot(&["kpkg", "del", "tar", "--force"]))),
+            // xz-utils: tar needs `xz` for .tar.xz; fontconfig, fonts and xkb-data:
+            // Qt needs fonts and keyboard layouts and the tarball does not carry them
+            Step::Install(&[
+                "tar",
+                "xz-utils",
+                "curl",
+                "ca-certificates",
+                "fontconfig",
+                "fonts-dejavu-core",
+                "xkb-data",
+            ]),
+            Step::Download {
+                urls: &[("aarch64", CUTTER_URL)],
+                dest: "~/.cache/kyanite-store/cutter.tar.xz",
+            },
+            Step::RemovePath("~/.local/opt/cutter"),
+            Step::Run(&["mkdir", "-p", "~/.local/opt/cutter", "~/.local/share/icons/kyanite-store"]),
+            // the tarball holds usr/bin/cutter, usr/lib, usr/plugins...
+            Step::Run(&[
+                "tar",
+                "-xJf",
+                "~/.cache/kyanite-store/cutter.tar.xz",
+                "-C",
+                "~/.local/opt/cutter",
+            ]),
+            Step::Download {
+                urls: &[("*", CUTTER_ICON_URL)],
+                dest: "~/.local/share/icons/kyanite-store/cutter.png",
+            },
+            Step::Write {
+                path: "~/.local/share/applications/cutter.desktop",
+                content: CUTTER_DESKTOP,
+                only_root: false,
+            },
+            Step::RemovePath("~/.cache/kyanite-store/cutter.tar.xz"),
+        ],
+        // ~/.local/share/rizin (projects, settings) and the fonts stay
+        uninstall: &[
+            Step::RemovePath("~/.local/opt/cutter"),
+            Step::RemovePath("~/.local/share/applications/cutter.desktop"),
+            Step::RemovePath("~/.local/share/icons/kyanite-store/cutter.png"),
+            Step::RemovePath("~/.cache/kyanite-store/cutter.tar.xz"),
         ],
     },
 ];

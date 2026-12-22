@@ -1,0 +1,79 @@
+name: cutter
+
+# Builds Cutter (with Rizin) for aarch64 and publishes kyanite-cutter-aarch64.tar.xz in the release
+# `store-cutter`, which is where the Kyanite Store downloads it from:
+#   https://github.com/StringManolo/KyaniteDesktop/releases/download/store-cutter/kyanite-cutter-aarch64.tar.xz
+# Debian does not package Cutter and there is no official aarch64 build, so we build it (see
+# scripts/build-cutter.sh for the layout of the tarball).
+#
+# Run it by hand (Actions -> cutter -> Run workflow) when Cutter has a new release; then update
+# CUTTER_VERSION in src/store/catalog.rs.
+
+on:
+  workflow_dispatch:
+    inputs:
+      cutter_tag:
+        description: "Cutter tag to build"
+        default: "v2.5.0"
+      publish:
+        description: "Upload to the store-cutter release"
+        type: boolean
+        default: true
+
+jobs:
+  build:
+    # native arm64 runner: no emulation. Ubuntu 24.04 (glibc 2.39) is the minimum
+    # system of the tarball; Debian 13 (trixie) and newer work.
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: write
+    env:
+      CUTTER_TAG: ${{ inputs.cutter_tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build meson patchelf pkgconf git xz-utils python3 \
+            libzip-dev zlib1g-dev qt6-base-dev qt6-tools-dev qt6-tools-dev-tools \
+            libqt6svg6-dev libqt6core5compat6-dev libqt6svgwidgets6 libqt6opengl6-dev \
+            qt6-l10n-tools libgraphviz-dev libgl-dev
+
+      - name: Build and bundle
+        run: scripts/build-cutter.sh
+        env:
+          OUT: ${{ github.workspace }}/dist
+
+      # The tarball must start on a clean Debian 13 (it is what Kyanite is made of),
+      # not only on the machine that built it: no Qt, no Rizin, no Graphviz installed.
+      - name: Smoke test on a clean Debian trixie
+        run: |
+          set -euo pipefail
+          mkdir -p t && tar -xJf dist/kyanite-cutter-aarch64.tar.xz -C t
+          docker run --rm -v "$PWD/t:/opt/cutter:ro" -e QT_QPA_PLATFORM=offscreen debian:trixie \
+            sh -c '/opt/cutter/usr/bin/cutter --version && /opt/cutter/usr/bin/rizin -v'
+          # real window on a virtual X server (xcb plugin, fonts, graph layout libraries)
+          docker run --rm -v "$PWD/t:/opt/cutter:ro" debian:trixie sh -c '
+            apt-get update -qq && apt-get install -y -qq xvfb xauth fonts-dejavu-core >/dev/null
+            timeout 25 xvfb-run -a env QT_XCB_GL_INTEGRATION=none /opt/cutter/usr/bin/cutter /bin/true
+            rc=$?; echo "exit $rc"; [ $rc = 124 ] || [ $rc = 0 ]'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kyanite-cutter-aarch64
+          path: dist/*
+
+      - name: Publish in the store-cutter release
+        if: ${{ inputs.publish }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release view store-cutter >/dev/null 2>&1 || gh release create store-cutter \
+            --title "Cutter for the Kyanite Store" --prerelease \
+            --notes "Cutter + Rizin built by .github/workflows/cutter.yml. Downloaded by the Kyanite Store, not a desktop release."
+          gh release upload store-cutter dist/* --clobber
+          gh release edit store-cutter --notes "Cutter $CUTTER_TAG (Rizin from its submodule), aarch64. Built by .github/workflows/cutter.yml and downloaded by the Kyanite Store, not a desktop release. Needs glibc >= 2.39 (Debian 13, Ubuntu 24.04)."
