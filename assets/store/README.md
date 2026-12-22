@@ -9,3 +9,4 @@ libreoffice (libreoffice-writer), evince, xarchiver (ark), ristretto, mpv, sqlit
 The names and logos belong to their respective owners.
 `cutter.png` is `src/img/cutter.svg` of [Cutter](https://github.com/rizinorg/cutter) (rendered at 128 px). The Cutter logo belongs to the Cutter project.
 `ghidra.png` is the icon of the Ghidra release (`support/ghidra.ico`, Apache-2.0), resized to 128 px.
+`remmina.png` is `remmina` of the Papirus icon theme (GPL-3.0).

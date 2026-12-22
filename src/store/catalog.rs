@@ -183,6 +183,9 @@ const GHIDRA_VERSION: &str = "12.2";
 const GHIDRA_URL: &str = "https://github.com/StringManolo/KyaniteDesktop/releases/download/store-ghidra/kyanite-ghidra-aarch64.tar.xz";
 const GHIDRA_ICON_URL: &str = "https://raw.githubusercontent.com/StringManolo/KyaniteDesktop/main/assets/store/ghidra.png";
 const GHIDRA_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Ghidra\nComment=Software reverse engineering suite\nExec={home}/.local/opt/ghidra/jdk/bin/java @{home}/.local/opt/ghidra/java.args -cp {home}/.local/opt/ghidra/ghidra/Ghidra/Framework/Utility/lib/Utility.jar ghidra.Ghidra ghidra.GhidraRun\nTerminal=false\nIcon={home}/.local/share/icons/kyanite-store/ghidra.png\nCategories=Development;Security;\nStartupWMClass=ghidra-Ghidra\n";
+// Remmina: the launcher of the package runs remmina-file-wrapper, a shell script.
+// On Kyanite (no real shell) the binary is run directly.
+const REMMINA_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Remmina\nComment=Remote desktop client\nExec=remmina\nTerminal=false\nIcon=org.remmina.Remmina\nCategories=Network;RemoteAccess;\n";
 const BURP_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Burp Suite Community\nComment=Web security testing\nExec={home}/BurpSuite/BurpSuiteCommunity\nTerminal=false\nIcon={home}/BurpSuite/.install4j/BurpSuiteCommunity.png\nCategories=Network;Security;\n";
 // Kyanite (kpkg): the shell is brush, so the launcher script is given to it.
 const BURP_DESKTOP_KPKG: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Burp Suite Community\nComment=Web security testing\nExec=brush {home}/BurpSuite/BurpSuiteCommunity\nTerminal=false\nIcon={home}/BurpSuite/.install4j/BurpSuiteCommunity.png\nCategories=Network;Security;\n";
@@ -971,6 +974,34 @@ pub static ENTRIES: &[Entry] = &[
             Step::RemovePath("~/.local/share/applications/ghidra.desktop"),
             Step::RemovePath("~/.local/share/icons/kyanite-store/ghidra.png"),
             Step::RemovePath("~/.cache/kyanite-store/ghidra.tar.xz"),
+        ],
+    },
+    Entry {
+        id: "remmina",
+        icon: include_bytes!("../../assets/store/remmina.png"),
+        name: "Remmina",
+        summary: "Remote desktop client: RDP, VNC and SSH.",
+        category: "Internet",
+        desktop: "org.remmina.Remmina.desktop",
+        package: "remmina",
+        version_hint: "",
+        backends: BOTH,
+        arches: &[],
+        steps: &[
+            Step::Update,
+            // the plugins are only "recommended" by the package: ask for them
+            Step::Install(&["remmina", "remmina-plugin-rdp", "remmina-plugin-vnc"]),
+            Step::GtkFixup,
+            Step::On(Backend::Kpkg, &Step::Write {
+                path: "~/.local/share/applications/org.remmina.Remmina.desktop",
+                content: REMMINA_DESKTOP,
+                only_root: false,
+            }),
+        ],
+        // saved connections stay
+        uninstall: &[
+            Step::Remove(&["remmina", "remmina-plugin-rdp", "remmina-plugin-vnc"]),
+            Step::RemovePath("~/.local/share/applications/org.remmina.Remmina.desktop"),
         ],
     },
 ];
