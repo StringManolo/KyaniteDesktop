@@ -176,6 +176,13 @@ const CUTTER_URL: &str = "https://github.com/StringManolo/KyaniteDesktop/release
 const CUTTER_ICON_URL: &str = "https://raw.githubusercontent.com/StringManolo/KyaniteDesktop/main/assets/store/cutter.png";
 // OpenGL integration off, as for the other Qt apps (no GPU in proot).
 const CUTTER_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Cutter\nComment=Reverse engineering platform powered by Rizin\nExec=env QT_XCB_GL_INTEGRATION=none {home}/.local/opt/cutter/usr/bin/cutter %f\nTerminal=false\nIcon={home}/.local/share/icons/kyanite-store/cutter.png\nCategories=Development;Security;\nStartupWMClass=cutter\n";
+// Ghidra: the official release has no aarch64 natives, so .github/workflows/ghidra.yml
+// builds them (scripts/build-ghidra.sh) and uploads a tarball with Ghidra and a JDK 25
+// to the `store-ghidra` release. Java runs directly, ghidraRun is a bash script.
+const GHIDRA_VERSION: &str = "12.2";
+const GHIDRA_URL: &str = "https://github.com/StringManolo/KyaniteDesktop/releases/download/store-ghidra/kyanite-ghidra-aarch64.tar.xz";
+const GHIDRA_ICON_URL: &str = "https://raw.githubusercontent.com/StringManolo/KyaniteDesktop/main/assets/store/ghidra.png";
+const GHIDRA_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Ghidra\nComment=Software reverse engineering suite\nExec={home}/.local/opt/ghidra/jdk/bin/java @{home}/.local/opt/ghidra/java.args -cp {home}/.local/opt/ghidra/ghidra/Ghidra/Framework/Utility/lib/Utility.jar ghidra.Ghidra ghidra.GhidraRun\nTerminal=false\nIcon={home}/.local/share/icons/kyanite-store/ghidra.png\nCategories=Development;Security;\nStartupWMClass=ghidra-Ghidra\n";
 const BURP_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Burp Suite Community\nComment=Web security testing\nExec={home}/BurpSuite/BurpSuiteCommunity\nTerminal=false\nIcon={home}/BurpSuite/.install4j/BurpSuiteCommunity.png\nCategories=Network;Security;\n";
 // Kyanite (kpkg): the shell is brush, so the launcher script is given to it.
 const BURP_DESKTOP_KPKG: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Burp Suite Community\nComment=Web security testing\nExec=brush {home}/BurpSuite/BurpSuiteCommunity\nTerminal=false\nIcon={home}/BurpSuite/.install4j/BurpSuiteCommunity.png\nCategories=Network;Security;\n";
@@ -903,6 +910,67 @@ pub static ENTRIES: &[Entry] = &[
             Step::RemovePath("~/.local/share/applications/cutter.desktop"),
             Step::RemovePath("~/.local/share/icons/kyanite-store/cutter.png"),
             Step::RemovePath("~/.cache/kyanite-store/cutter.tar.xz"),
+        ],
+    },
+    Entry {
+        id: "ghidra",
+        icon: include_bytes!("../../assets/store/ghidra.png"),
+        name: "Ghidra",
+        summary: "Reverse engineering suite from the NSA: disassembler and decompiler. Java included (large download).",
+        category: "Security",
+        desktop: "ghidra.desktop",
+        package: "",
+        version_hint: GHIDRA_VERSION,
+        backends: BOTH,
+        // the tarball is built for aarch64 only (ghidra.yml)
+        arches: &["aarch64"],
+        steps: &[
+            Step::Update,
+            Step::On(Backend::Kpkg, &Step::Optional(&Step::RunRoot(&["kpkg", "del", "tar", "--force"]))),
+            // libraries and fonts the Java GUI needs
+            Step::Install(&[
+                "tar",
+                "xz-utils",
+                "curl",
+                "ca-certificates",
+                "libxext6",
+                "libxrender1",
+                "libxtst6",
+                "libxi6",
+                "libfreetype6",
+                "fontconfig",
+                "fonts-dejavu-core",
+            ]),
+            Step::Download {
+                urls: &[("aarch64", GHIDRA_URL)],
+                dest: "~/.cache/kyanite-store/ghidra.tar.xz",
+            },
+            Step::RemovePath("~/.local/opt/ghidra"),
+            Step::Run(&["mkdir", "-p", "~/.local/opt/ghidra", "~/.local/share/icons/kyanite-store"]),
+            Step::Run(&[
+                "tar",
+                "-xJf",
+                "~/.cache/kyanite-store/ghidra.tar.xz",
+                "-C",
+                "~/.local/opt/ghidra",
+            ]),
+            Step::Download {
+                urls: &[("*", GHIDRA_ICON_URL)],
+                dest: "~/.local/share/icons/kyanite-store/ghidra.png",
+            },
+            Step::Write {
+                path: "~/.local/share/applications/ghidra.desktop",
+                content: GHIDRA_DESKTOP,
+                only_root: false,
+            },
+            Step::RemovePath("~/.cache/kyanite-store/ghidra.tar.xz"),
+        ],
+        // projects and settings of the user stay
+        uninstall: &[
+            Step::RemovePath("~/.local/opt/ghidra"),
+            Step::RemovePath("~/.local/share/applications/ghidra.desktop"),
+            Step::RemovePath("~/.local/share/icons/kyanite-store/ghidra.png"),
+            Step::RemovePath("~/.cache/kyanite-store/ghidra.tar.xz"),
         ],
     },
 ];
