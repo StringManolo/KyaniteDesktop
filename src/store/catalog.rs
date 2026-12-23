@@ -217,9 +217,7 @@ const BROWSER_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nN
 const KVNCS_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=KyaniteDesktop VNC Server\nComment=Share this desktop over VNC\nExec={home}/.local/opt/kvncs/kvncs\nTerminal=false\nIcon={home}/.local/share/icons/kyanite-store/kvncs.png\nCategories=Network;RemoteAccess;\n";
 
 /// Runs inside the rootfs: the downloads go next to Remmina's plugins and into PATH.
-const KVNC_PLUGIN_INSTALL: &str = r#"d=$(dirname "$(find /usr/lib -name remmina-plugin-vnc.so | head -n1)")
-if [ -f "$2" ]; then install -m 755 "$2" /usr/local/bin/cloudflared; fi
-install -m 644 "$1" "$d/remmina-plugin-kyanite.so""#;
+const KVNC_PLUGIN_INSTALL: &str = r#"d=$(dirname "$(find /usr/lib -name remmina-plugin-vnc.so | head -n1)"); if [ -f "$2" ]; then install -m 755 "$2" /usr/local/bin/cloudflared; fi; install -m 644 "$1" "$d/remmina-plugin-kyanite.so""#;
 
 pub static ENTRIES: &[Entry] = &[
     Entry {
@@ -1011,25 +1009,25 @@ pub static ENTRIES: &[Entry] = &[
             Step::Update,
             // the plugins are only "recommended" by the package: ask for them
             Step::Install(&["remmina", "remmina-plugin-rdp", "remmina-plugin-vnc"]),
-            // Kyanite VNC protocols: gtk-vnc viewer, ssh and cloudflared tunnels
-            Step::Optional(&Step::Install(&["libgtk-vnc-2.0-0", "openssh-client", "ssh-askpass", "curl", "ca-certificates"])),
-            Step::Run(&["mkdir", "-p", "~/.local/share"]),
-            Step::Optional(&Step::Download {
-                urls: &[("aarch64", "https://github.com/StringManolo/KyaniteDesktop/releases/download/store-kvncs/remmina-plugin-kyanite-aarch64.so"), ("arm", "https://github.com/StringManolo/KyaniteDesktop/releases/download/store-kvncs/remmina-plugin-kyanite-armv7.so")],
-                dest: "~/.local/share/kyanite-kvnc.so",
-            }),
-            Step::Optional(&Step::Download {
-                urls: &[("aarch64", "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64"), ("arm", "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm")],
-                dest: "~/.local/share/kyanite-cloudflared",
-            }),
-            Step::Optional(&Step::RunRoot(&["sh", "-c", KVNC_PLUGIN_INSTALL, "sh",
-                "~/.local/share/kyanite-kvnc.so", "~/.local/share/kyanite-cloudflared"])),
             Step::GtkFixup,
             Step::On(Backend::Kpkg, &Step::Write {
                 path: "~/.local/share/applications/org.remmina.Remmina.desktop",
                 content: REMMINA_DESKTOP,
                 only_root: false,
             }),
+            // Kyanite VNC protocols: gtk-vnc viewer, ssh and cloudflared tunnels
+            Step::Optional(&Step::Install(&["libgtk-vnc-2.0-0", "openssh-client", "ssh-askpass", "curl", "ca-certificates"])),
+            Step::Run(&["mkdir", "-p", "~/.local/share"]),
+            Step::Download {
+                urls: &[("aarch64", "https://github.com/StringManolo/KyaniteDesktop/releases/download/store-kvncs/remmina-plugin-kyanite-aarch64.so"), ("arm", "https://github.com/StringManolo/KyaniteDesktop/releases/download/store-kvncs/remmina-plugin-kyanite-armv7.so")],
+                dest: "~/.local/share/kyanite-kvnc.so",
+            },
+            Step::Optional(&Step::Download {
+                urls: &[("aarch64", "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64"), ("arm", "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm")],
+                dest: "~/.local/share/kyanite-cloudflared",
+            }),
+            Step::RunRoot(&["sh", "-c", KVNC_PLUGIN_INSTALL, "sh",
+                "~/.local/share/kyanite-kvnc.so", "~/.local/share/kyanite-cloudflared"]),
         ],
         // saved connections stay
         uninstall: &[
@@ -1188,5 +1186,14 @@ impl Step {
             Step::Widevine => "Installing Widevine (DRM)".to_string(),
             Step::On(_, inner) => inner.label(),
         }
+    }
+}
+
+#[cfg(test)]
+mod script_tests {
+    /// The agent sends a command as one line: newlines in a script become spaces.
+    #[test]
+    fn plugin_script_is_one_line() {
+        assert!(!super::KVNC_PLUGIN_INSTALL.contains(['\n', '\t']));
     }
 }
