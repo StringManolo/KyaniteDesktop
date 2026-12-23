@@ -57,6 +57,55 @@ manager, wallpaper manager and panel. No shell, no ImageMagick, no
   Ctrl+C/X/V, Ctrl+H, Ctrl+N, Alt+Left/Up, arrows. The same New Folder / Paste / Cut / Copy /
   Rename / Trash entries exist on the desktop. No drag and drop between windows yet.
 
+## Kyanite VNC Server (KVNCS)
+
+Install **KyaniteDesktop VNC Server** from the Kyanite Store to see and control this desktop from another device. The easiest way to connect is a web browser; see [how to connect with other clients](docs/VNC_CLIENTS.md) (TigerVNC, Android apps, browsers).
+
+### Remmina plugin
+
+It adds four protocols: *Kyanite VNC - Same network*, *Cloudflare*, *bore (SSH)* and *Web browser*.
+
+**On Kyanite** there is nothing to do: install Remmina from the Kyanite Store.
+
+**On a Linux PC** (Remmina installed from your distribution's packages; Flatpak and Snap builds cannot load it, and there is no Windows version):
+
+1. Install the dependencies.
+   ```bash
+   # Debian, Ubuntu, Mint
+   sudo apt install remmina remmina-plugin-vnc libgtk-vnc-2.0-0 openssh-client ssh-askpass curl
+   # Fedora
+   sudo dnf install remmina remmina-plugins-vnc gtk-vnc2 openssh-clients openssh-askpass curl
+   # Arch
+   sudo pacman -S remmina gtk-vnc openssh x11-ssh-askpass curl
+   ```
+2. Download the plugin for your CPU (x86_64, aarch64 or armv7) into Remmina's plugin folder.
+   ```bash
+   ARCH=$(uname -m); [ "$ARCH" = armv7l ] && ARCH=armv7
+   DIR=$(dirname "$(find /usr/lib /usr/lib64 -name 'remmina-plugin-*.so' 2>/dev/null | head -n1)")
+   curl -fL -o /tmp/remmina-plugin-kyanite.so \
+     "https://github.com/StringManolo/KyaniteDesktop/releases/download/store-kvncs/remmina-plugin-kyanite-$ARCH.so"
+   sudo install -m 644 /tmp/remmina-plugin-kyanite.so "$DIR/"
+   ```
+3. Only for the *Cloudflare* protocol, install [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) so that the `cloudflared` command works.
+4. Restart Remmina (`pkill remmina`), create a profile and pick a *Kyanite VNC* protocol.
+
+The downloads are built on Debian 13. If Remmina does not show the protocols on your system, build the plugin yourself. On Debian or Ubuntu:
+
+```bash
+sudo apt install git gcc pkg-config libgtk-3-dev libgtk-vnc-2.0-dev remmina-dev
+git clone https://github.com/StringManolo/KyaniteDesktop && cd KyaniteDesktop
+sh kvncs/plugin/build.sh remmina-plugin-kyanite.so
+```
+
+To uninstall, delete `remmina-plugin-kyanite.so` from the plugin folder.
+
+| Protocol | Server field | Also needed | Setting on the server |
+|---|---|---|---|
+| Same network | `PHONE_IP:5900` | password | any mode |
+| Cloudflare | `name.trycloudflare.com` or your domain | password | Browser **unticked** |
+| bore (SSH) | `bore.pub:PORT` | password, key file `kvncs_key`, VNC port `5901` | mode *Remmina (bore)* |
+| Web browser | the link | password, typed in the browser | Browser **ticked** |
+
 ## Platforms (CI builds all of them)
 
 | libc | x86_64 | aarch64 | armv7 (32-bit) | i686 |
