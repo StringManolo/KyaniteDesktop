@@ -1020,7 +1020,7 @@ pub static ENTRIES: &[Entry] = &[
         steps: &[
             Step::Update,
             Step::On(Backend::Kpkg, &Step::RunRoot(&["kpkg", "add", "mawk", "net-tools", "grep", "xauth", "--force"])),
-            Step::Install(&["x11vnc", "curl", "ca-certificates", "tar"]),
+            Step::Install(&["x11vnc", "curl", "ca-certificates", "tar", "openssh-server", "openssh-client"]),
             Step::Run(&["mkdir", "-p", "~/.local/opt/kvncs", "~/.local/share/icons/kyanite-store"]),
             Step::Download {
                 urls: &[("aarch64", "https://github.com/StringManolo/KyaniteDesktop/releases/download/store-kvncs/kvncs-aarch64"), ("arm", "https://github.com/StringManolo/KyaniteDesktop/releases/download/store-kvncs/kvncs-armv7")],

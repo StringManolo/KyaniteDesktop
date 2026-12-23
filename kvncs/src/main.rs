@@ -1,5 +1,6 @@
 //! KyaniteDesktop VNC Server: a small window that configures and runs x11vnc.
 mod guard;
+mod ssh;
 mod web;
 use std::{env, fs, net::{TcpListener, UdpSocket}, process::{Child, Command, Stdio}, thread, time::{Duration, Instant},
     sync::{Arc, atomic::{AtomicBool, Ordering}}};
@@ -12,7 +13,7 @@ const MODES: [&str; 4] = ["Local network only", "Internet: random URL", "Interne
 
 struct App { f: [String; 5], focus: usize, mode: usize, auto: bool, on: bool, logs: bool, help: Option<usize>, remember: bool, web: bool, status: String, url: String,
     ips: Vec<String>, buf: Vec<u8>, font: fontdue::Font, dir: String, guard: Arc<guard::Guard>,
-    vnc: Option<Child>, cf: Option<Child>, login: Option<Child>, stop: Arc<AtomicBool>, backend: u16, tunnel_port: u16,
+    vnc: Option<Child>, cf: Option<Child>, ssh: Option<Child>, login: Option<Child>, stop: Arc<AtomicBool>, backend: u16, tunnel_port: u16,
     listening: bool, checked: Instant }
 
 fn free_port() -> u16 { TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()).unwrap_or(5999) }
@@ -102,14 +103,31 @@ impl App {
         self.button(310, 300, 134, 0x44445a, "Logs");
         let (c, label) = if self.on { (0x96263a, "Stop") } else { (0x2c7a48, "Start") };
         self.button(16, 342, 428, c, label);
-        self.button(16, 474, 428, 0x44445a, "Help: accounts, fixed URL, login");
+        self.button(16, 468, 428, 0x44445a, "Help: accounts, fixed URL, login");
         let (status, url) = (self.status.clone(), self.url.clone());
         self.lines(394, 2, &status);
         self.lines(438, 2, &url);
+        if self.mode == 3 {
+            self.rect(16, 446, 428, 20, 0x96263a);
+            self.text(22, 462, "Public relay: SSH tunnel only, key ~/kvncs_key");
+        }
     }
-    fn open_tunnel(&self, t: TcpListener) {
+    /// Where the relay ends: the web viewer or the guard. In bore mode it is a
+    /// fixed port (Port + 1) that SSH clients forward to.
+    fn vnc_port(&self) -> u16 {
+        if self.mode == 3 { self.f[1].parse::<u16>().unwrap_or(5900).saturating_add(1) } else { self.tunnel_port }
+    }
+    fn open_tunnel(&self) -> Result<(), String> {
+        let t = TcpListener::bind(("127.0.0.1", self.vnc_port())).map_err(|e| format!("Cannot listen: {e}"))?;
         let (g, stop) = (self.guard.clone(), self.stop.clone());
         if self.web && self.mode != 3 { web::serve(t, g, self.backend, stop); } else { g.serve(t, self.backend, stop); }
+        Ok(())
+    }
+    fn spawn_ssh(&mut self) -> Result<(), String> {
+        kill(&mut self.ssh);
+        let home = env::var("HOME").unwrap_or_else(|_| "/root".into());
+        self.ssh = Some(ssh::spawn(&self.dir, &home, self.tunnel_port, self.vnc_port())?);
+        Ok(())
     }
     /// Listener for LAN clients; fails while the IP does not exist (network down).
     fn listen(&mut self) -> Result<(), String> {
@@ -177,6 +195,7 @@ impl App {
         self.guard.disconnect_all();
         kill(&mut self.vnc);
         kill(&mut self.cf);
+        kill(&mut self.ssh);
         (self.on, self.listening) = (false, false);
         if !self.remember { let _ = fs::remove_file(format!("{}/passwd", self.dir)); }
         self.url.clear();
@@ -197,11 +216,13 @@ impl App {
         self.backend = free_port();
         let t = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
         self.tunnel_port = t.local_addr().map_err(|e| e.to_string())?.port();
+        drop(t);
         self.listen()?;
-        self.open_tunnel(t);
+        self.open_tunnel()?;
         self.on = true;
         self.checked = Instant::now();
         self.spawn_vnc()?;
+        if self.mode == 3 { self.spawn_ssh()?; }
         self.spawn_tunnel()?;
         self.status = format!("Running on port {port}. Closing this window stops it.");
         self.guard.log("-", "server started");
@@ -217,10 +238,8 @@ impl App {
             self.stop.store(true, Ordering::Relaxed);
             self.listening = false;
             thread::sleep(Duration::from_millis(300));
-            if let Ok(t) = TcpListener::bind(("127.0.0.1", self.tunnel_port)) {
-                self.stop = Arc::new(AtomicBool::new(false));
-                self.open_tunnel(t);
-            }
+            self.stop = Arc::new(AtomicBool::new(false));
+            let _ = self.open_tunnel();
             self.status = "Network lost, waiting for the IP".into();
             self.guard.log("-", "IP disappeared");
         } else if !ip_gone && !self.listening {
@@ -228,6 +247,7 @@ impl App {
             if let Ok(l) = l { self.guard.serve(l, self.backend, self.stop.clone()); self.listening = true; fixed.push("listener"); }
         }
         if !alive(&mut self.vnc) && self.spawn_vnc().is_ok() { fixed.push("x11vnc"); }
+        if self.mode == 3 && !alive(&mut self.ssh) && self.spawn_ssh().is_ok() { fixed.push("sshd"); }
         if self.mode != 0 && !alive(&mut self.cf) && self.spawn_tunnel().is_ok() { fixed.push("cloudflared"); }
         if !fixed.is_empty() {
             self.status = format!("Reconnected: {}", fixed.join(", "));
@@ -253,7 +273,7 @@ impl App {
             if let Some(addr) = log.split("listening at ").nth(1).and_then(|l| l.split_whitespace().next()) {
                 if let Some(port) = addr.rsplit(':').next() { let _ = fs::write(format!("{}/boreport", self.dir), port); }
                 let _ = fs::write(format!("{}/url.txt", self.dir), addr);
-                self.url = format!("Remmina (VNC): {addr}");
+                self.url = format!("SSH tunnel: {addr}  VNC: 127.0.0.1:{}", self.vnc_port());
                 changed = true;
             } else if !alive(&mut self.cf) {
                 // The old port may be taken: ask for a random one next time.
@@ -309,7 +329,7 @@ impl App {
             12..=211 if (y - 12) % 40 < 34 => self.focus = (y - 12) / 40,
             216..=249 if x < 230 => self.auto = !self.auto,
             216..=249 => self.remember = !self.remember,
-            474..=507 => self.help = Some(0),
+            468..=501 => self.help = Some(0),
             258..=291 if !self.on && x < 338 => self.mode = (self.mode + 1) % 4,
             258..=291 if !self.on => self.web = !self.web,
             300..=333 if x < 150 => {
@@ -344,7 +364,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let guard = guard::Guard::new(&dir);
     let font = fontdue::Font::from_bytes(&include_bytes!("../../assets/font.ttf")[..], Default::default())?;
     let mut app = App { f, focus: 2, mode, auto, on: false, logs: false, help: None, remember, web, status: "Set a password and press Start".into(), url: String::new(),
-        ips: vec![], buf: vec![0; W * H * 4], font, dir, guard, vnc: None, cf: None, login: None, stop: Default::default(),
+        ips: vec![], buf: vec![0; W * H * 4], font, dir, guard, vnc: None, cf: None, ssh: None, login: None, stop: Default::default(),
         backend: 0, tunnel_port: 0, listening: false, checked: Instant::now() };
 
     let (conn, n) = x11rb::connect(None)?;
