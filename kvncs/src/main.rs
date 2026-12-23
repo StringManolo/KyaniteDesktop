@@ -21,6 +21,17 @@ fn alive(c: &mut Option<Child>) -> bool { c.as_mut().map_or(false, |c| matches!(
 fn kill(c: &mut Option<Child>) { if let Some(mut c) = c.take() { let _ = c.kill(); let _ = c.wait(); } }
 fn cloudflared() -> String { format!("{}/.local/opt/kvncs/cloudflared", env::var("HOME").unwrap_or_else(|_| "/root".into())) }
 
+/// Split a guide line at spaces so that it fits the window.
+fn wrap(line: &str) -> Vec<String> {
+    let mut rows = vec![String::new()];
+    for word in line.split(' ') {
+        let row = rows.last_mut().unwrap();
+        if !row.is_empty() && row.chars().count() + word.chars().count() >= 48 { rows.push(word.into()); }
+        else { if !row.is_empty() || word.is_empty() { row.push(' '); } row.push_str(word); }
+    }
+    rows
+}
+
 /// IPv4 addresses reported by ifconfig (Android may hide them).
 fn ips() -> Vec<String> {
     let out = Command::new("ifconfig").output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
@@ -63,10 +74,7 @@ impl App {
     fn draw(&mut self) {
         self.rect(0, 0, W, H, 0x1e1e24);
         if let Some(page) = self.help {
-            let rows: Vec<String> = include_str!("../GUIDE.md").lines()
-                .flat_map(|l| { let c: Vec<char> = l.chars().collect();
-                    if c.is_empty() { vec![String::new()] } else { c.chunks(50).map(|p| p.iter().collect()).collect() } })
-                .collect();
+            let rows: Vec<String> = include_str!("../GUIDE.md").lines().flat_map(wrap).collect();
             for (n, l) in rows.iter().skip(page * 21).take(21).enumerate() { self.text(16, 24 + 21 * n as i32, l); }
             if page * 21 >= rows.len() { self.help = Some(0); }
             self.button(16, 474, 208, 0x44445a, "Back");

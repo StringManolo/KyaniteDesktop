@@ -8,16 +8,23 @@
 
 ## Casilla Web (modos Cloudflare)
 - Marcada: el cliente abre la URL en el navegador.
-- Desmarcada: el cliente necesita cloudflared: cloudflared access tcp --hostname URL --url localhost:5901
+- Desmarcada: el cliente necesita cloudflared:
+  cloudflared access tcp --hostname URL \
+    --url localhost:5901
 
 ## Modo bore: Remmina por túnel SSH
 bore.pub es un relé público de terceros. Por eso solo expone SSH con clave: el VNC viaja cifrado dentro. Nunca conectes VNC directamente a bore.pub.
 
 1. Pulsa Start. Se crea la clave privada ~/kvncs_key (una sola vez).
-2. Antes de irte, pasa esa clave a tu PC: conéctate por la red local, ábrela en un editor, cópiala, pégala en un archivo del PC y ejecuta chmod 600 sobre él. Protégela con: ssh-keygen -p -f kvncs_key
+2. Antes de irte, pasa esa clave a tu PC: conéctate por la red local, ábrela en un editor, cópiala, pégala en un archivo del PC
+   Luego, en el PC, ejecuta:
+   chmod 600 kvncs_key
+   ssh-keygen -p -f kvncs_key
 3. Perfil VNC de Remmina: Servidor 127.0.0.1:PUERTO+1 (lo muestra la GUI, por defecto 5901) y la contraseña VNC.
 4. Pestaña Túnel SSH: activar, Personalizado bore.pub:NNNNN, usuario root, autenticación por archivo de identidad: tu clave.
-5. La primera vez, comprueba la huella del servidor. La puedes ver en el móvil con: ssh-keygen -lf ~/.config/kvncs/host_key.pub
+5. La primera vez, comprueba la huella del servidor.
+   La puedes ver en el móvil con:
+   ssh-keygen -lf ~/.config/kvncs/host_key.pub
 
 Para revocar una clave: borra ~/.config/kvncs/authorized_keys y vuelve a pulsar Start.
 La dirección bore puede cambiar al reconectar; está en ~/.config/kvncs/url.txt
