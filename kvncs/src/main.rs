@@ -11,7 +11,7 @@ const H: usize = 520;
 const LABELS: [&str; 5] = ["IP (empty = all)", "Port", "Password (8)", "Retry every (s)", "Your hostname"];
 const MODES: [&str; 4] = ["Local network only", "Internet: random URL", "Internet: my domain", "Internet: Remmina (bore)"];
 
-struct App { f: [String; 5], focus: usize, mode: usize, auto: bool, on: bool, logs: bool, help: Option<usize>, remember: bool, web: bool, status: String, url: String,
+struct App { f: [String; 5], focus: usize, mode: usize, auto: bool, on: bool, logs: bool, help: Option<(usize, usize)>, scale: f32, off: (usize, usize), size: (usize, usize), dns: Option<Child>, remember: bool, web: bool, status: String, url: String,
     ips: Vec<String>, buf: Vec<u8>, font: fontdue::Font, dir: String, guard: Arc<guard::Guard>,
     vnc: Option<Child>, cf: Option<Child>, ssh: Option<Child>, login: Option<Child>, stop: Arc<AtomicBool>, backend: u16, tunnel_port: u16,
     listening: bool, checked: Instant }
@@ -43,25 +43,35 @@ fn ips() -> Vec<String> {
 
 impl App {
     fn rect(&mut self, x: usize, y: usize, w: usize, h: usize, c: u32) {
-        for r in y..y + h { for col in x..(x + w).min(W) {
-            let i = (r * W + col) * 4;
+        let p = |v: usize| (v as f32 * self.scale) as usize;
+        let (x0, x1, y0, y1) = (self.off.0 + p(x), self.off.0 + p(x + w), self.off.1 + p(y), self.off.1 + p(y + h));
+        for r in y0..y1.min(self.size.1) { for col in x0..x1.min(self.size.0) {
+            let i = (r * self.size.0 + col) * 4;
             self.buf[i..i + 4].copy_from_slice(&c.to_le_bytes());
         } }
     }
     fn text(&mut self, x: usize, base: i32, s: &str) {
-        let mut pen = x;
+        let mut pen = self.off.0 as i32 + (x as f32 * self.scale) as i32;
+        let base = self.off.1 as i32 + (base as f32 * self.scale) as i32;
+        let (w, h) = (self.size.0 as i32, self.size.1 as i32);
         for ch in s.chars() {
-            let (m, bm) = self.font.rasterize(ch, 16.0);
+            let (m, bm) = self.font.rasterize(ch, 16.0 * self.scale);
             for gy in 0..m.height { for gx in 0..m.width {
-                let px = pen as i32 + m.xmin + gx as i32;
+                let px = pen + m.xmin + gx as i32;
                 let py = base - m.height as i32 - m.ymin + gy as i32;
-                if px < 0 || py < 0 || px >= W as i32 || py >= H as i32 { continue; }
-                let i = (py as usize * W + px as usize) * 4;
+                if px < 0 || py < 0 || px >= w || py >= h { continue; }
+                let i = (py * w + px) as usize * 4;
                 let a = bm[gy * m.width + gx] as u32;
                 for k in 0..3 { self.buf[i + k] = ((self.buf[i + k] as u32 * (255 - a) + 240 * a) / 255) as u8; }
             } }
-            pen += m.advance_width.round() as usize;
+            pen += m.advance_width.round() as i32;
         }
+    }
+    fn resize(&mut self, w: usize, h: usize) {
+        self.size = (w.max(1), h.max(1));
+        self.scale = (w as f32 / W as f32).min(h as f32 / H as f32).max(0.3);
+        self.off = (w.saturating_sub((W as f32 * self.scale) as usize) / 2, 0);
+        self.buf = [0x24, 0x1e, 0x1e, 0].repeat(self.size.0 * self.size.1);
     }
     fn button(&mut self, x: usize, y: usize, w: usize, c: u32, label: &str) {
         self.rect(x, y, w, 34, c);
@@ -72,13 +82,16 @@ impl App {
         for (n, l) in chars.chunks(50).take(max).enumerate() { self.text(16, y + 20 * n as i32, &l.iter().collect::<String>()); }
     }
     fn draw(&mut self) {
-        self.rect(0, 0, W, H, 0x1e1e24);
-        if let Some(page) = self.help {
-            let rows: Vec<String> = include_str!("../GUIDE.md").lines().flat_map(wrap).collect();
-            for (n, l) in rows.iter().skip(page * 21).take(21).enumerate() { self.text(16, 24 + 21 * n as i32, l); }
-            if page * 21 >= rows.len() { self.help = Some(0); }
+        self.resize(self.size.0, self.size.1);
+        if let Some((tab, page)) = self.help {
+            let sections: Vec<&str> = include_str!("../help.txt").split("== ").skip(1).collect();
+            for (i, sec) in sections.iter().enumerate() {
+                self.button(16 + i * 86, 10, 82, if i == tab { 0x96263a } else { 0x34343e }, sec.lines().next().unwrap_or(""));
+            }
+            let rows: Vec<String> = sections[tab].lines().skip(1).flat_map(wrap).collect();
+            for (n, l) in rows.iter().skip(page * 20).take(20).enumerate() { self.text(16, 68 + 20 * n as i32, l); }
             self.button(16, 474, 208, 0x44445a, "Back");
-            self.button(236, 474, 208, 0x44445a, "Next page");
+            if rows.len() > 20 { self.button(236, 474, 208, 0x44445a, "More"); }
             return;
         }
         if self.logs {
@@ -105,13 +118,13 @@ impl App {
         self.button(16, 216, 208, 0x34343e, if self.auto { "[x] Auto-reconnect" } else { "[ ] Auto-reconnect" });
         self.button(236, 216, 208, 0x34343e, if self.remember { "[x] Remember password" } else { "[ ] Remember password" });
         self.button(16, 258, 320, 0x34343e, &format!("Mode: {}", MODES[self.mode]));
-        self.button(340, 258, 104, 0x34343e, if self.web { "[x] Web" } else { "[ ] Web" });
+        self.button(340, 258, 104, 0x34343e, if self.web { "[x] Browser" } else { "[ ] Browser" });
         self.button(16, 300, 134, 0x44445a, "Detect IP");
         self.button(163, 300, 134, 0x44445a, "CF login");
         self.button(310, 300, 134, 0x44445a, "Logs");
         let (c, label) = if self.on { (0x96263a, "Stop") } else { (0x2c7a48, "Start") };
         self.button(16, 342, 428, c, label);
-        self.button(16, 468, 428, 0x44445a, "Help: accounts, fixed URL, login");
+        self.button(16, 468, 428, 0x44445a, "Help");
         let (status, url) = (self.status.clone(), self.url.clone());
         self.lines(394, 2, &status);
         self.lines(438, 2, &url);
@@ -204,6 +217,7 @@ impl App {
         kill(&mut self.vnc);
         kill(&mut self.cf);
         kill(&mut self.ssh);
+        kill(&mut self.dns);
         (self.on, self.listening) = (false, false);
         if !self.remember { let _ = fs::remove_file(format!("{}/passwd", self.dir)); }
         self.url.clear();
@@ -294,10 +308,19 @@ impl App {
             .and_then(|l| l.split_whitespace().find(|w| w.starts_with("https://") && w.contains(key)).map(String::from));
         if self.mode == 1 && self.url.starts_with("Waiting") {
             if let Some(u) = find(format!("{}/cloudflared.log", self.dir), ".trycloudflare.com") {
-                self.url = u;
+                let script = "sleep 10; for i in $(seq 40); do curl -s -m 5 \"https://dns.google/resolve?name=$1&type=A\" | grep -q Answer && exit 0; sleep 3; done; exit 1";
+                kill(&mut self.dns);
+                self.dns = Command::new("sh").args(["-c", script, "sh", u.trim_start_matches("https://")]).spawn().ok();
+                self.url = "Publishing the link, please wait...".into();
                 let _ = fs::write(format!("{}/url.txt", self.dir), &self.url);
                 changed = true;
             }
+        }
+        if self.dns.is_some() && !alive(&mut self.dns) {
+            let ok = self.dns.take().map_or(false, |mut c| c.wait().map_or(false, |s| s.success()));
+            let link = fs::read_to_string(format!("{}/url.txt", self.dir)).unwrap_or_default();
+            self.url = if ok { link } else { format!("Not confirmed yet: {link}") };
+            changed = true;
         }
         if self.login.is_some() {
             if !alive(&mut self.login) {
@@ -325,8 +348,9 @@ impl App {
     }
     fn click(&mut self, x: i16, y: i16) {
         let (x, y) = (x as usize, y as usize);
-        if let Some(page) = self.help {
-            if y >= 474 { self.help = if x < 230 { None } else { Some(page + 1) }; }
+        if let Some((tab, page)) = self.help {
+            if y < 44 { self.help = Some(((x.saturating_sub(16) / 86).min(4), 0)); }
+            else if y >= 474 { self.help = if x < 230 { None } else { Some((tab, (page + 1) % 2)) }; }
             return;
         }
         if self.logs {
@@ -337,7 +361,7 @@ impl App {
             12..=211 if (y - 12) % 40 < 34 => self.focus = (y - 12) / 40,
             216..=249 if x < 230 => self.auto = !self.auto,
             216..=249 => self.remember = !self.remember,
-            468..=501 => self.help = Some(0),
+            468..=501 => self.help = Some((0, 0)),
             258..=291 if !self.on && x < 338 => self.mode = (self.mode + 1) % 4,
             258..=291 if !self.on => self.web = !self.web,
             300..=333 if x < 150 => {
@@ -371,7 +395,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (remember, web) = (get(6, "1") == "1", get(7, "1") == "1");
     let guard = guard::Guard::new(&dir);
     let font = fontdue::Font::from_bytes(&include_bytes!("../../assets/font.ttf")[..], Default::default())?;
-    let mut app = App { f, focus: 2, mode, auto, on: false, logs: false, help: None, remember, web, status: "Set a password and press Start".into(), url: String::new(),
+    let mut app = App { f, focus: 2, mode, auto, on: false, logs: false, help: None, scale: 1.0, off: (0, 0), size: (W, H), dns: None, remember, web, status: "Set a password and press Start".into(), url: String::new(),
         ips: vec![], buf: vec![0; W * H * 4], font, dir, guard, vnc: None, cf: None, ssh: None, login: None, stop: Default::default(),
         backend: 0, tunnel_port: 0, listening: false, checked: Instant::now() };
 
@@ -379,7 +403,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let screen = &conn.setup().roots[n];
     let (win, gc) = (conn.generate_id()?, conn.generate_id()?);
     conn.create_window(COPY_DEPTH_FROM_PARENT, win, screen.root, 60, 60, W as u16, H as u16, 0, WindowClass::INPUT_OUTPUT, 0,
-        &CreateWindowAux::new().event_mask(EventMask::EXPOSURE | EventMask::KEY_PRESS | EventMask::BUTTON_PRESS))?;
+        &CreateWindowAux::new().event_mask(EventMask::EXPOSURE | EventMask::STRUCTURE_NOTIFY | EventMask::KEY_PRESS | EventMask::BUTTON_PRESS))?;
     conn.create_gc(gc, win, &Default::default())?;
     conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, b"KyaniteDesktop VNC Server")?;
     conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, b"kvncs\0kvncs\0")?;
@@ -395,7 +419,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         while let Some(ev) = conn.poll_for_event()? {
             dirty = true;
             match ev {
-                Event::ButtonPress(e) => app.click(e.event_x, e.event_y),
+                Event::ConfigureNotify(e) => app.resize(e.width as usize, e.height as usize),
+                Event::ButtonPress(e) => {
+                    let to = |v: i16, o: usize| ((v as f32 - o as f32) / app.scale).max(0.0) as i16;
+                    let (x, y) = (to(e.event_x, app.off.0), to(e.event_y, app.off.1));
+                    app.click(x, y);
+                }
                 Event::KeyPress(e) => {
                     let base = (e.detail - min) as usize * per;
                     let shift = u16::from(e.state) & 1 != 0;
@@ -415,8 +444,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         dirty |= app.poll();
         if dirty {
             app.draw();
-            for (i, part) in app.buf.chunks(W * 4 * 40).enumerate() {
-                conn.put_image(ImageFormat::Z_PIXMAP, win, gc, W as u16, (part.len() / (W * 4)) as u16, 0, (i * 40) as i16, 0, screen.root_depth, part)?;
+            let (w, rows) = (app.size.0, (200_000 / (app.size.0 * 4)).max(1));
+            for (i, part) in app.buf.chunks(w * 4 * rows).enumerate() {
+                conn.put_image(ImageFormat::Z_PIXMAP, win, gc, w as u16, (part.len() / (w * 4)) as u16, 0, (i * rows) as i16, 0, screen.root_depth, part)?;
             }
             conn.flush()?;
             dirty = false;

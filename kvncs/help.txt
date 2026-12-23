@@ -1,0 +1,44 @@
+== Start
+1. Type a password of exactly 8 characters.
+2. Pick a Mode (tap the button to change it).
+3. Press Start. Keep this window open.
+
+Easiest for anyone: mode "random URL" or "my domain" with Browser ticked. The other person just opens the link and types the password. Nothing to install.
+
+Auto-reconnect restarts whatever stops working. Detect IP fills your local address. Logs shows who tried to connect.
+== Browser
+Recommended. Tick Browser, choose a Cloudflare mode and press Start. The link appears once its name is published (up to a minute or two). Send it to the other person.
+
+A random link changes on every restart or reconnect.
+
+If a browser says the site does not exist, wait two minutes and try again.
+== Remmina
+Same network: protocol VNC, server PHONE_IP:5900.
+
+Internet, bore mode (encrypted, key only):
+1. Press Start. The key ~/kvncs_key is created once.
+2. Before leaving, copy it to the client (connect over the local network, open it, copy, paste into a file). Then run there:
+chmod 600 kvncs_key
+ssh-keygen -p -f kvncs_key
+3. VNC profile, server 127.0.0.1:5901 (your port + 1).
+4. SSH Tunnel tab: enable, Custom bore.pub:PORT, user root, identity file kvncs_key.
+
+Internet, Cloudflare mode with Browser unticked. On the client run:
+cloudflared access tcp --hostname NAME --url localhost:5901
+then connect Remmina to localhost:5901.
+
+"no such host": wait two minutes. If it persists, look up the IP and add "IP NAME" to /etc/hosts.
+== Domain
+Gives a link that never changes.
+1. Create an account: dash.cloudflare.com/sign-up
+2. Buy or add a domain and wait until it is Active.
+3. Press CF login and authorize your domain. If no browser opens, use the address in ~/.config/kvncs/login-url.txt
+4. Type a hostname such as vnc.example.com, pick "my domain" and press Start.
+
+Extra protection: in Cloudflare Zero Trust, Access controls, Applications, add a self-hosted application for that hostname and allow only your email.
+== Safety
+The password is at most 8 characters in VNC. After 5 wrong tries logins are paused, and the pause doubles each time. Over 20, a direct address is blacklisted.
+
+bore.pub is a public third-party relay. Only the SSH tunnel goes through it. Keep kvncs_key private. To revoke it delete ~/.config/kvncs/authorized_keys and press Start.
+
+Remember password stores it on this phone, obfuscated, not strongly encrypted.
