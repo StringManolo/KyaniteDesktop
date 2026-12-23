@@ -11,7 +11,7 @@ const H: usize = 520;
 const LABELS: [&str; 5] = ["IP (empty = all)", "Port", "Password (8)", "Retry every (s)", "Your hostname"];
 const MODES: [&str; 4] = ["Local network only", "Internet: random URL", "Internet: my domain", "Internet: Remmina (bore)"];
 
-struct App { f: [String; 5], focus: usize, mode: usize, auto: bool, on: bool, logs: bool, help: Option<(usize, usize)>, scale: f32, off: (usize, usize), size: (usize, usize), dns: Option<Child>, remember: bool, web: bool, status: String, url: String,
+struct App { f: [String; 5], focus: usize, mode: usize, auto: bool, on: bool, logs: bool, help: Option<(usize, usize)>, link: String, copy: bool, scale: f32, off: (usize, usize), size: (usize, usize), remember: bool, web: bool, status: String, url: String,
     ips: Vec<String>, buf: Vec<u8>, font: fontdue::Font, dir: String, guard: Arc<guard::Guard>,
     vnc: Option<Child>, cf: Option<Child>, ssh: Option<Child>, login: Option<Child>, stop: Arc<AtomicBool>, backend: u16, tunnel_port: u16,
     listening: bool, checked: Instant }
@@ -83,6 +83,15 @@ impl App {
     }
     fn draw(&mut self) {
         self.resize(self.size.0, self.size.1);
+        if !self.link.is_empty() {
+            let (status, link) = (self.status.clone(), self.link.clone());
+            self.lines(30, 2, &status);
+            for (n, part) in link.chars().collect::<Vec<_>>().chunks(42).take(18).enumerate() { self.text(16, 80 + 20 * n as i32, &part.iter().collect::<String>()); }
+            self.button(16, 468, 134, 0x2c7a48, "Open browser");
+            self.button(163, 468, 134, 0x44445a, "Copy");
+            self.button(310, 468, 134, 0x96263a, "Close");
+            return;
+        }
         if let Some((tab, page)) = self.help {
             let sections: Vec<&str> = include_str!("../help.txt").split("== ").skip(1).collect();
             for (i, sec) in sections.iter().enumerate() {
@@ -115,10 +124,10 @@ impl App {
                 else if i == 2 { "*".repeat(self.f[2].len()) } else { self.f[i].clone() };
             self.button(160, y, 284, if self.focus == i { 0x96263a } else { 0x34343e }, &v);
         }
-        self.button(16, 216, 208, 0x34343e, if self.auto { "[x] Auto-reconnect" } else { "[ ] Auto-reconnect" });
-        self.button(236, 216, 208, 0x34343e, if self.remember { "[x] Remember password" } else { "[ ] Remember password" });
-        self.button(16, 258, 320, 0x34343e, &format!("Mode: {}", MODES[self.mode]));
-        self.button(340, 258, 104, 0x34343e, if self.web { "[x] Browser" } else { "[ ] Browser" });
+        self.button(16, 216, 194, 0x34343e, if self.auto { "[x] Auto-reconnect" } else { "[ ] Auto-reconnect" });
+        self.button(218, 216, 226, 0x34343e, if self.remember { "[x] Remember password" } else { "[ ] Remember password" });
+        self.button(16, 258, 298, 0x34343e, &format!("Mode: {}", MODES[self.mode]));
+        self.button(322, 258, 122, 0x34343e, if self.web { "[x] Browser" } else { "[ ] Browser" });
         self.button(16, 300, 134, 0x44445a, "Detect IP");
         self.button(163, 300, 134, 0x44445a, "CF login");
         self.button(310, 300, 134, 0x44445a, "Logs");
@@ -207,7 +216,7 @@ impl App {
         let bore = format!("{}/.local/opt/kvncs/bore", env::var("HOME").unwrap_or_else(|_| "/root".into()));
         self.cf = Some(Command::new(bore).env("NO_COLOR", "1")
             .args(["local", &self.tunnel_port.to_string(), "--to", "bore.pub", "--port", want.trim()])
-            .stdout(log).stderr(Stdio::null()).spawn().map_err(|e| format!("bore: {e}"))?);
+            .stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(log).spawn().map_err(|e| format!("bore: {e}"))?);
         self.url = "Waiting for the address...".into();
         Ok(())
     }
@@ -217,7 +226,6 @@ impl App {
         kill(&mut self.vnc);
         kill(&mut self.cf);
         kill(&mut self.ssh);
-        kill(&mut self.dns);
         (self.on, self.listening) = (false, false);
         if !self.remember { let _ = fs::remove_file(format!("{}/passwd", self.dir)); }
         self.url.clear();
@@ -300,7 +308,7 @@ impl App {
             } else if !alive(&mut self.cf) {
                 // The old port may be taken: ask for a random one next time.
                 let _ = fs::remove_file(format!("{}/boreport", self.dir));
-                self.url = "bore failed, see ~/.config/kvncs/bore.log".into();
+                self.url = format!("bore failed: {}", log.lines().last().unwrap_or("no output"));
                 changed = true;
             }
         }
@@ -308,23 +316,15 @@ impl App {
             .and_then(|l| l.split_whitespace().find(|w| w.starts_with("https://") && w.contains(key)).map(String::from));
         if self.mode == 1 && self.url.starts_with("Waiting") {
             if let Some(u) = find(format!("{}/cloudflared.log", self.dir), ".trycloudflare.com") {
-                let script = "sleep 10; for i in $(seq 40); do curl -s -m 5 \"https://dns.google/resolve?name=$1&type=A\" | grep -q Answer && exit 0; sleep 3; done; exit 1";
-                kill(&mut self.dns);
-                self.dns = Command::new("sh").args(["-c", script, "sh", u.trim_start_matches("https://")]).spawn().ok();
-                self.url = "Publishing the link, please wait...".into();
+                self.url = u;
                 let _ = fs::write(format!("{}/url.txt", self.dir), &self.url);
                 changed = true;
             }
         }
-        if self.dns.is_some() && !alive(&mut self.dns) {
-            let ok = self.dns.take().map_or(false, |mut c| c.wait().map_or(false, |s| s.success()));
-            let link = fs::read_to_string(format!("{}/url.txt", self.dir)).unwrap_or_default();
-            self.url = if ok { link } else { format!("Not confirmed yet: {link}") };
-            changed = true;
-        }
         if self.login.is_some() {
             if !alive(&mut self.login) {
                 let ok = self.login.take().map_or(false, |mut c| c.wait().map_or(false, |s| s.success()));
+                self.link.clear();
                 self.status = if ok { "Logged in".into() } else { "Login failed, see ~/.config/kvncs/login.log".into() };
                 self.url.clear();
                 changed = true;
@@ -332,8 +332,8 @@ impl App {
                 if let Some(u) = find(format!("{}/login.log", self.dir), "argotunnel") {
                     let file = format!("{}/login-url.txt", self.dir);
                     let _ = fs::write(&file, &u);
-                    let _ = Command::new("xdg-open").arg(&u).spawn();
-                    self.status = format!("Authorize in the browser. URL saved in {file}");
+                    self.status = "Authorize your domain in the browser".into();
+                    self.link = u;
                     changed = true;
                 }
             }
@@ -348,6 +348,14 @@ impl App {
     }
     fn click(&mut self, x: i16, y: i16) {
         let (x, y) = (x as usize, y as usize);
+        if !self.link.is_empty() {
+            if y >= 468 && x < 156 {
+                let ok = Command::new("xdg-open").arg(&self.link).status().map_or(false, |s| s.success());
+                if !ok { self.status = "No browser found: use Copy".into(); }
+            } else if y >= 468 && x < 303 { self.copy = true; self.status = "Copied: paste it in a browser".into(); }
+            else if y >= 468 { self.link.clear(); }
+            return;
+        }
         if let Some((tab, page)) = self.help {
             if y < 44 { self.help = Some(((x.saturating_sub(16) / 86).min(4), 0)); }
             else if y >= 474 { self.help = if x < 230 { None } else { Some((tab, (page + 1) % 3)) }; }
@@ -359,10 +367,10 @@ impl App {
         }
         match y {
             12..=211 if (y - 12) % 40 < 34 => self.focus = (y - 12) / 40,
-            216..=249 if x < 230 => self.auto = !self.auto,
+            216..=249 if x < 214 => self.auto = !self.auto,
             216..=249 => self.remember = !self.remember,
             468..=501 => self.help = Some((0, 0)),
-            258..=291 if !self.on && x < 338 => self.mode = (self.mode + 1) % 4,
+            258..=291 if !self.on && x < 318 => self.mode = (self.mode + 1) % 4,
             258..=291 if !self.on => self.web = !self.web,
             300..=333 if x < 150 => {
                 if self.ips.is_empty() { self.ips = ips(); }
@@ -395,7 +403,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (remember, web) = (get(6, "1") == "1", get(7, "1") == "1");
     let guard = guard::Guard::new(&dir);
     let font = fontdue::Font::from_bytes(&include_bytes!("../../assets/font.ttf")[..], Default::default())?;
-    let mut app = App { f, focus: 2, mode, auto, on: false, logs: false, help: None, scale: 1.0, off: (0, 0), size: (W, H), dns: None, remember, web, status: "Set a password and press Start".into(), url: String::new(),
+    let mut app = App { f, focus: 2, mode, auto, on: false, logs: false, help: None, link: String::new(), copy: false, scale: 1.0, off: (0, 0), size: (W, H), remember, web, status: "Set a password and press Start".into(), url: String::new(),
         ips: vec![], buf: vec![0; W * H * 4], font, dir, guard, vnc: None, cf: None, ssh: None, login: None, stop: Default::default(),
         backend: 0, tunnel_port: 0, listening: false, checked: Instant::now() };
 
@@ -410,6 +418,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let protocols = conn.intern_atom(false, b"WM_PROTOCOLS")?.reply()?.atom;
     let delete = conn.intern_atom(false, b"WM_DELETE_WINDOW")?.reply()?.atom;
     conn.change_property32(PropMode::REPLACE, win, protocols, AtomEnum::ATOM, &[delete])?;
+    let clipboard = conn.intern_atom(false, b"CLIPBOARD")?.reply()?.atom;
+    let utf8 = conn.intern_atom(false, b"UTF8_STRING")?.reply()?.atom;
+    let targets = conn.intern_atom(false, b"TARGETS")?.reply()?.atom;
+    let mut copied = String::new();
     conn.map_window(win)?;
     let (min, max) = (conn.setup().min_keycode, conn.setup().max_keycode);
     let keys = conn.get_keyboard_mapping(min, max - min + 1)?.reply()?;
@@ -438,8 +450,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 Event::ClientMessage(e) if e.data.as_data32()[0] == delete => { app.halt(); kill(&mut app.login); return Ok(()); }
+                Event::SelectionRequest(e) => {
+                    let mut property = e.property;
+                    if e.target == targets { conn.change_property32(PropMode::REPLACE, e.requestor, property, AtomEnum::ATOM, &[utf8])?; }
+                    else if e.target == utf8 { conn.change_property8(PropMode::REPLACE, e.requestor, property, utf8, copied.as_bytes())?; }
+                    else { property = x11rb::NONE; }
+                    conn.send_event(false, e.requestor, EventMask::NO_EVENT, SelectionNotifyEvent {
+                        response_type: SELECTION_NOTIFY_EVENT, sequence: 0, time: e.time, requestor: e.requestor,
+                        selection: e.selection, target: e.target, property })?;
+                    conn.flush()?;
+                }
                 _ => {}
             }
+        }
+        if std::mem::take(&mut app.copy) {
+            copied = app.link.clone();
+            conn.set_selection_owner(win, clipboard, x11rb::CURRENT_TIME)?;
+            conn.flush()?;
         }
         dirty |= app.poll();
         if dirty {

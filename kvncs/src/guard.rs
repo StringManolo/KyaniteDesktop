@@ -47,9 +47,11 @@ impl Guard {
         thread::spawn(move || while !stop.load(Ordering::Relaxed) {
             let Ok((c, addr)) = l.accept() else { thread::sleep(Duration::from_millis(100)); continue };
             let ip = if relay { TUNNEL.to_string() } else { addr.ip().to_string() };
-            if let Err(why) = g.admit(&ip) { g.log(&ip, why); continue; }
             let g = g.clone();
-            thread::spawn(move || g.client(c, ip, backend));
+            thread::spawn(move || match g.admit(&ip) {
+                Ok(()) => g.client(c, ip, backend),
+                Err(why) => g.log(&ip, why),
+            });
         });
     }
     pub fn release(&self, ip: &str) {
@@ -58,6 +60,11 @@ impl Guard {
     /// One handshake at a time per address, so guesses cannot run in parallel.
     pub fn admit(&self, ip: &str) -> Result<(), &'static str> {
         if self.banned.lock().unwrap().contains(ip) { return Err("rejected: blacklisted"); }
+        // Wait for a running handshake to end: guesses still go one at a time.
+        let start = Instant::now();
+        while self.peers.lock().unwrap().get(ip).map_or(false, |p| p.busy) && start.elapsed() < Duration::from_secs(35) {
+            thread::sleep(Duration::from_millis(100));
+        }
         let mut peers = self.peers.lock().unwrap();
         let p = peers.entry(ip.into()).or_default();
         if p.until.map_or(false, |t| Instant::now() < t) { return Err("rejected: locked out"); }

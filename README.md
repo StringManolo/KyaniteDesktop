@@ -72,11 +72,11 @@ It adds four protocols: *Kyanite VNC - Same network*, *Cloudflare*, *bore (SSH)*
 1. Install the dependencies.
    ```bash
    # Debian, Ubuntu, Mint
-   sudo apt install remmina remmina-plugin-vnc libgtk-vnc-2.0-0 openssh-client ssh-askpass curl
+   sudo apt install remmina remmina-plugin-vnc libgtk-vnc-2.0-0 openssh-client ssh-askpass curl jq
    # Fedora
-   sudo dnf install remmina remmina-plugins-vnc gtk-vnc2 openssh-clients openssh-askpass curl
+   sudo dnf install remmina remmina-plugins-vnc gtk-vnc2 openssh-clients openssh-askpass curl jq
    # Arch
-   sudo pacman -S remmina gtk-vnc openssh x11-ssh-askpass curl
+   sudo pacman -S remmina gtk-vnc openssh x11-ssh-askpass curl jq
    ```
 2. Download the plugin for your CPU (x86_64, aarch64 or armv7) into Remmina's plugin folder.
    ```bash

@@ -1016,7 +1016,7 @@ pub static ENTRIES: &[Entry] = &[
                 only_root: false,
             }),
             // Kyanite VNC protocols: gtk-vnc viewer, ssh and cloudflared tunnels
-            Step::Optional(&Step::Install(&["libgtk-vnc-2.0-0", "openssh-client", "ssh-askpass", "curl", "ca-certificates"])),
+            Step::Optional(&Step::Install(&["libgtk-vnc-2.0-0", "openssh-client", "ssh-askpass", "curl", "jq", "ca-certificates"])),
             Step::Run(&["mkdir", "-p", "~/.local/share"]),
             Step::Download {
                 urls: &[("aarch64", "https://github.com/StringManolo/KyaniteDesktop/releases/download/store-kvncs/remmina-plugin-kyanite-aarch64.so"), ("arm", "https://github.com/StringManolo/KyaniteDesktop/releases/download/store-kvncs/remmina-plugin-kyanite-armv7.so")],

@@ -74,6 +74,16 @@ static void on_gone(VncDisplay *vnc, Kvnc *k) {
 }
 
 /* Wait until the local end of the tunnel accepts connections, then open VNC. */
+static gboolean port_in_use(guint port) {
+    GSocketListener *l = g_socket_listener_new();
+    GSocketAddress *a = g_inet_socket_address_new_from_string("127.0.0.1", port);
+    gboolean free = g_socket_listener_add_address(l, a, G_SOCKET_TYPE_STREAM, G_SOCKET_PROTOCOL_TCP, NULL, NULL, NULL);
+    g_socket_listener_close(l);
+    g_object_unref(a);
+    g_object_unref(l);
+    return !free;
+}
+
 static gboolean wait_tunnel(gpointer data) {
     Kvnc *k = data;
     if (g_subprocess_get_identifier(k->tunnel) == NULL || ++k->tries > 60) {
@@ -81,11 +91,8 @@ static gboolean wait_tunnel(gpointer data) {
         finish(k, "The tunnel failed. Check the address and the SSH key; run remmina in a terminal for details.");
         return G_SOURCE_REMOVE;
     }
-    GSocketClient *c = g_socket_client_new();
-    GSocketConnection *s = g_socket_client_connect_to_host(c, "127.0.0.1", k->port, NULL, NULL);
-    g_object_unref(c);
-    if (!s) return G_SOURCE_CONTINUE;
-    g_object_unref(s);
+    /* A test connection would reach the server and take the login slot. */
+    if (!port_in_use(k->port)) return G_SOURCE_CONTINUE;
     char *port = g_strdup_printf("%u", k->port);
     vnc_display_open_host(VNC_DISPLAY(k->vnc), "127.0.0.1", port);
     g_free(port);
@@ -94,6 +101,56 @@ static gboolean wait_tunnel(gpointer data) {
 }
 
 static void reaped(GObject *p, GAsyncResult *r, gpointer d) { g_subprocess_wait_finish(G_SUBPROCESS(p), r, NULL); }
+
+static void start_cloudflared(Kvnc *k) {
+    GError *error = NULL;
+    char *local = g_strdup_printf("127.0.0.1:%u", k->port);
+    k->tunnel = g_subprocess_new(G_SUBPROCESS_FLAGS_NONE, &error, "cloudflared", "access", "tcp", "--hostname", k->host, "--url", local, NULL);
+    g_free(local);
+    if (!k->tunnel) { finish(k, error->message); g_clear_error(&error); return; }
+    g_subprocess_wait_async(k->tunnel, NULL, reaped, NULL);
+    k->timer = g_timeout_add(500, wait_tunnel, k);
+}
+
+/* Put "IP name" in /etc/hosts when we may (Kyanite runs as root), replacing older lines for that name. */
+static void pin_host(const char *ip, const char *name) {
+    char *old = NULL;
+    if (!g_file_get_contents("/etc/hosts", &old, NULL, NULL)) return;
+    FILE *f = fopen("/etc/hosts", "w");
+    if (f) {
+        char **lines = g_strsplit(old, "\n", -1), *tail = g_strconcat(" ", name, NULL);
+        for (int i = 0; lines[i]; i++)
+            if (*lines[i] && !g_str_has_suffix(lines[i], tail)) fprintf(f, "%s\n", lines[i]);
+        fprintf(f, "%s %s\n", ip, name);
+        fclose(f);
+        g_strfreev(lines);
+        g_free(tail);
+    }
+    g_free(old);
+}
+
+static void resolved(GObject *source, GAsyncResult *result, gpointer data) {
+    Kvnc *k = data;
+    RemminaProtocolWidget *gp = k->gp;
+    char *out = NULL;
+    g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source), result, &out, NULL, NULL);
+    if (!k->closed) {
+        if (out && g_hostname_is_ip_address(g_strstrip(out))) {
+            g_message("Kyanite VNC: %s is %s", k->host, out);
+            pin_host(out, k->host);
+        }
+        /* Without an answer, cloudflared still tries with the system DNS. */
+        start_cloudflared(k);
+    }
+    g_free(out);
+    g_object_unref(gp);
+}
+
+/* DNS over HTTPS: a fresh quick-tunnel name is often missing from the normal DNS. */
+static const char *RESOLVE =
+    "for i in 1 2 3 4 5; do for u in https://cloudflare-dns.com/dns-query https://dns.google/resolve; do "
+    "ip=$(curl -s -m 5 -H 'accept: application/dns-json' \"$u?name=$1&type=A\" | jq -r '[.Answer[]? | select(.type == 1) | .data][0] // empty'); "
+    "if [ -n \"$ip\" ]; then echo \"$ip\"; exit 0; fi; done; sleep 2; done; exit 1";
 
 static gboolean open_connection(RemminaProtocolWidget *gp) {
     Kvnc *k = state(gp);
@@ -130,9 +187,16 @@ static gboolean open_connection(RemminaProtocolWidget *gp) {
     GSubprocessLauncher *run = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_NONE);
     if (m == CLOUDFLARE) {
         const char *name = strstr(server, "://") ? strstr(server, "://") + 3 : server;
-        char *local = g_strdup_printf("127.0.0.1:%u", k->port);
-        k->tunnel = g_subprocess_launcher_spawn(run, &error, "cloudflared", "access", "tcp", "--hostname", name, "--url", local, NULL);
-        g_free(local);
+        g_free(k->host);
+        k->host = g_strstrip(g_strndup(name, strcspn(name, "/")));
+        g_object_unref(run);
+        g_free(host);
+        GSubprocess *dns = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE, &error, "sh", "-c", RESOLVE, "sh", k->host, NULL);
+        if (!dns) { g_clear_error(&error); start_cloudflared(k); return TRUE; }
+        g_object_ref(k->gp);
+        g_subprocess_communicate_utf8_async(dns, NULL, NULL, resolved, k);
+        g_object_unref(dns);
+        return TRUE;
     } else {
         const char *key = api->file_get_string(file, "kvnc_key"), *vport = api->file_get_string(file, "kvnc_vncport");
         char *forward = g_strdup_printf("127.0.0.1:%u:127.0.0.1:%s", k->port, vport && *vport ? vport : "5901");
@@ -157,6 +221,7 @@ static void destroy(gpointer data) {
     Kvnc *k = data;
     if (k->timer) g_source_remove(k->timer);
     if (k->tunnel) { g_subprocess_force_exit(k->tunnel); g_object_unref(k->tunnel); }
+    g_free(k->host);
     g_free(k);
 }
 
