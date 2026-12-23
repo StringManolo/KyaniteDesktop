@@ -27,6 +27,14 @@ pub enum Hit {
     Open(usize),
     Desktop(usize),
     ClearSearch,
+    Update(usize),
+    UpdateAll,
+    TabsLeft,
+    TabsRight,
+    /// The handle of the scroll bar.
+    Thumb,
+    /// The rest of the scroll bar: true above the handle.
+    Track(bool),
 }
 
 /// What the system says about an entry (refreshed by `Store::rescan`).
@@ -36,6 +44,8 @@ pub struct Status {
     pub desktop: Option<String>,
     pub icon: String,
     pub version: Option<String>,
+    /// The recipe is newer than what is installed.
+    pub outdated: bool,
 }
 
 pub struct Store {
@@ -48,6 +58,14 @@ pub struct Store {
     pub backend: Option<Backend>,
     pub cat: usize,
     pub scroll: i32,
+    /// While the scroll handle is dragged: pointer position inside it.
+    pub drag: Option<i32>,
+    /// Handle of the scroll bar as last drawn: (top, height).
+    thumb: (i32, i32),
+    /// Horizontal scroll of the category tabs.
+    tab_off: i32,
+    /// Bring the selected tab into view on the next draw.
+    reveal_tab: bool,
     pub hover: Option<Hit>,
     /// Text of the search box (the window types into it).
     pub query: String,
@@ -114,6 +132,10 @@ impl Store {
             backend: installer::detect_backend(),
             cat: 0,
             scroll: 0,
+            drag: None,
+            thumb: (0, 0),
+            tab_off: 0,
+            reveal_tab: true,
             hover: None,
             query: String::new(),
             confirm: None,
@@ -137,6 +159,8 @@ impl Store {
         self.w = w.max(1);
         self.h = h.max(1);
         self.cv = Canvas::new(self.w as usize, self.h as usize);
+        self.drag = None;
+        self.reveal_tab = true;
         self.clamp_scroll();
     }
 
@@ -150,15 +174,20 @@ impl Store {
                 .and_then(|p| apps::parse(Path::new(p)))
                 .map(|a| a.icon)
                 .unwrap_or_default();
-            let version = if desktop.is_some() {
-                installer::installed_version(e.package)
-            } else {
+            let recorded = installer::recorded_version(e.id);
+            let version = if desktop.is_none() {
                 None
+            } else if e.package.is_empty() {
+                recorded.clone()
+            } else {
+                installer::installed_version(e.package)
             };
+            let outdated = desktop.is_some() && installer::is_outdated(e, recorded.as_deref());
             self.status[i] = Status {
                 desktop,
                 icon,
                 version,
+                outdated,
             };
         }
     }
@@ -238,9 +267,51 @@ impl Store {
         (self.h - self.head()) / 2
     }
 
+    fn scrollbar_w(&self) -> i32 {
+        ((14.0 * self.scale).round() as i32).max(12)
+    }
+
+    /// Move the list so that the handle follows the pointer.
+    pub fn drag_to(&mut self, y: i32) {
+        let grab = match self.drag {
+            Some(g) => g,
+            None => return,
+        };
+        let free = (self.h - self.head() - self.thumb.1).max(1);
+        let pos = (y - grab - self.head()).clamp(0, free);
+        self.scroll = (pos as i64 * self.max_scroll() as i64 / free as i64) as i32;
+    }
+
+    pub fn grab_thumb(&mut self, y: i32) {
+        self.drag = Some(y - self.thumb.0);
+    }
+
+    /// Is this height on the row of the category tabs?
+    pub fn on_tabs(&self, y: i32) -> bool {
+        y < self.tb_h
+    }
+
+    pub fn scroll_tabs(&mut self, dir: i32) {
+        // the upper limit is applied when drawing, which knows the widths
+        self.tab_off = (self.tab_off + dir * (90.0 * self.scale).round() as i32).max(0);
+    }
+
+    /// Apps that "Update all" installs again after upgrading the packages: the
+    /// outdated ones, and the browser (it only downloads a new release).
+    pub fn to_refresh(&self) -> Vec<usize> {
+        (0..ENTRIES.len())
+            .filter(|&i| {
+                let st = &self.status[i];
+                st.desktop.is_some() && (st.outdated || ENTRIES[i].id == "kyanite-browser")
+            })
+            .filter(|&i| ENTRIES[i].available(self.backend).is_ok())
+            .collect()
+    }
+
     pub fn select_tab(&mut self, i: usize) {
         if i < CATEGORIES.len() {
             self.cat = i;
+            self.reveal_tab = true;
             self.scroll = 0;
             self.query.clear();
             self.confirm = None;
@@ -255,7 +326,12 @@ impl Store {
             .iter()
             .rev()
             .find(|(r, h)| {
-                inside(*r, x, y) && (!in_head || matches!(h, Hit::Tab(_) | Hit::ClearSearch))
+                inside(*r, x, y)
+                    && (!in_head
+                        || matches!(
+                            h,
+                            Hit::Tab(_) | Hit::ClearSearch | Hit::UpdateAll | Hit::TabsLeft | Hit::TabsRight
+                        ))
             })
             .map(|(_, h)| *h)
     }
@@ -340,30 +416,55 @@ impl Store {
         // scroll bar
         let max = self.max_scroll();
         if max > 0 {
-            let view = h - self.head();
-            let total = view + max;
-            let bar_h = (view * view / total).max(16);
-            let bar_y = self.head() + (view - bar_h) * self.scroll / max;
-            self.cv.rect(w - 4, bar_y, 3, bar_h, th.menu_border);
+            let sbw = self.scrollbar_w();
+            let top = self.head();
+            let view = (h - top).max(1);
+            let min_h = ((40.0 * self.scale).round() as i32).min(view);
+            let bar_h = ((view as i64 * view as i64 / (view + max) as i64) as i32).max(min_h);
+            let bar_y = top + ((view - bar_h) as i64 * self.scroll as i64 / max as i64) as i32;
+            self.thumb = (bar_y, bar_h);
+            self.cv.rect(w - sbw, top, sbw, view, mix(th.menu_bg, 0x000000, 0.25));
+            let active = self.drag.is_some() || self.hover == Some(Hit::Thumb);
+            let col = mix(th.menu_bg, th.menu_fg, if active { 0.65 } else { 0.4 });
+            self.cv.rect(w - sbw + 2, bar_y, sbw - 4, bar_h, col);
+            self.hits.push(((w - sbw, top, sbw, bar_y - top), Hit::Track(true)));
+            self.hits.push(((w - sbw, bar_y + bar_h, sbw, h - bar_y - bar_h), Hit::Track(false)));
+            self.hits.push(((w - sbw, bar_y, sbw, bar_h), Hit::Thumb));
         }
 
-        self.draw_toolbar(th, text, dim);
+        self.draw_toolbar(th, text, dim, jobs.get(installer::SYSTEM_UPDATE));
     }
 
-    fn draw_toolbar(&mut self, th: &Theme, text: &mut Text, dim: u32) {
+    fn draw_toolbar(&mut self, th: &Theme, text: &mut Text, dim: u32, system: Option<&State>) {
         let w = self.w;
         let pad = self.pad;
         let m = (self.pad / 2).max(2);
         self.cv.vgrad(0, 0, w, self.tb_h, th.top_a, th.top_b);
-        self.cv.rect(0, self.tb_h - 1, w, 1, th.top_line);
         let bh = self.tb_h - 2 * m - 1;
         let base = text.baseline(m, bh);
-        let mut x = pad;
         let title = "Kyanite Store";
-        text.draw(&mut self.cv, x, base, title, th.accent);
-        x += text.measure(title) + 2 * pad;
+        let widths: Vec<i32> = CATEGORIES.iter().map(|l| text.measure(l) + 2 * pad).collect();
+        let total: i32 = widths.iter().map(|bw| bw + pad / 2).sum::<i32>() - pad / 2;
+        let mut x0 = pad + text.measure(title) + 2 * pad;
+        let aw = ((22.0 * self.scale).round() as i32).max(16);
+        // on a very narrow window the title gives its place to the tabs
+        let show_title = total <= w - x0 - pad || w - x0 >= 3 * aw + widths[0] * 3;
+        if !show_title {
+            x0 = 0;
+        }
+        let overflow = total > w - x0 - pad;
+        let (left, right) = if overflow { (x0 + aw, w - aw) } else { (x0, w) };
+        let max_off = if overflow { (total - (right - left)).max(0) } else { 0 };
+        if self.reveal_tab {
+            let start: i32 = widths[..self.cat].iter().map(|bw| bw + pad / 2).sum();
+            self.tab_off = self.tab_off.max(start + widths[self.cat] - (right - left)).min(start);
+            self.reveal_tab = false;
+        }
+        self.tab_off = self.tab_off.clamp(0, max_off);
+
+        let mut x = left - self.tab_off;
         for (i, label) in CATEGORIES.iter().enumerate() {
-            let bw = text.measure(label) + 2 * pad;
+            let bw = widths[i];
             let sel = self.cat == i;
             let hov = self.hover == Some(Hit::Tab(i));
             if sel || hov {
@@ -374,10 +475,35 @@ impl Store {
             }
             let col = if sel || hov { th.top_hover_fg } else { th.top_fg };
             text.draw(&mut self.cv, x + pad, base, label, col);
-            self.hits.push(((x, m, bw, bh), Hit::Tab(i)));
+            // only the part that is in view can be clicked
+            let (a, b) = (x.max(left), (x + bw).min(right));
+            if b > a {
+                self.hits.push(((a, m, b - a, bh), Hit::Tab(i)));
+            }
             x += bw + pad / 2;
         }
-        if let Some(b) = self.backend {
+        // cover what the scrolled tabs drew outside their area
+        self.cv.vgrad(0, 0, left, self.tb_h, th.top_a, th.top_b);
+        self.cv.vgrad(right, 0, w - right, self.tb_h, th.top_a, th.top_b);
+        self.cv.rect(0, self.tb_h - 1, w, 1, th.top_line);
+        if show_title {
+            text.draw(&mut self.cv, pad, base, title, th.accent);
+        }
+        if overflow {
+            for (ax, label, hit, enabled) in [
+                (x0, "<", Hit::TabsLeft, self.tab_off > 0),
+                (w - aw, ">", Hit::TabsRight, self.tab_off < max_off),
+            ] {
+                if enabled && self.hover == Some(hit) {
+                    self.cv.vgrad(ax, m, aw, bh, th.top_hover_a, th.top_hover_b);
+                }
+                self.cv.border(ax, m, aw, bh, th.btn_border);
+                let col = if enabled { th.top_fg } else { mix(th.top_fg, th.top_b, 0.7) };
+                let tw = text.measure(label);
+                text.draw(&mut self.cv, ax + (aw - tw) / 2, base, label, col);
+                self.hits.push(((ax, m, aw, bh), hit));
+            }
+        } else if let Some(b) = self.backend {
             let s = format!("packages: {}", b.name());
             let tw = text.measure(&s);
             if x + tw + 2 * pad < w {
@@ -389,7 +515,28 @@ impl Store {
         self.cv.rect(0, sy, w, sh, mix(th.menu_bg, 0x000000, 0.12));
         self.cv.rect(0, sy + sh - 1, w, 1, th.menu_sep);
         let (bx, by) = (pad, sy + m + 1);
-        let (bw, bh2) = (w - 2 * pad, sh - 2 * m - 2);
+        let bh2 = sh - 2 * m - 2;
+        // "Update all", at the right of the search box
+        let mut bw = w - 2 * pad;
+        if self.backend.is_some() {
+            let label = match system {
+                Some(State::Running { label, .. }) => label.as_str(),
+                Some(State::Waiting(_)) => "Waiting...",
+                Some(State::Failed(_)) => "Failed, retry",
+                _ => "Update all",
+            };
+            let uw = text.measure(label) + 3 * pad;
+            let ux = w - pad - uw;
+            let hov = self.hover == Some(Hit::UpdateAll);
+            let t = if hov { 0.18 } else { 0.08 };
+            self.cv.rect(ux, by, uw, bh2, mix(th.menu_bg, 0xFFFFFF, t));
+            self.cv.border(ux, by, uw, bh2, mix(th.menu_bg, th.menu_fg, 0.35));
+            let ub = text.baseline(by, bh2);
+            let lx = ux + (uw - text.measure(label)) / 2;
+            text.draw(&mut self.cv, lx, ub, label, th.menu_fg);
+            self.hits.push(((ux, by, uw, bh2), Hit::UpdateAll));
+            bw -= uw + pad;
+        }
         self.cv.rect(bx, by, bw, bh2, mix(th.menu_bg, 0x000000, 0.3));
         self.cv.border(bx, by, bw, bh2, mix(th.menu_bg, th.menu_fg, 0.3));
         let sbase = text.baseline(by, bh2);
@@ -436,11 +583,15 @@ impl Store {
         logo.blit(&mut self.cv, pad, cy - ic / 2);
 
         // right side: buttons / spinner / reason
-        let right_edge = w - pad - 6;
+        let right_edge = w - pad - if self.max_scroll() > 0 { self.scrollbar_w() } else { 6 };
         let left_limit: i32; // the text may extend up to here
         let failed = matches!(job, Some(State::Failed(_)));
         let bh = (28.0 * self.scale).round() as i32;
-        let by = cy - bh / 2;
+        // in a narrow window the buttons of an installed app take the second line
+        let compact = st.desktop.is_some()
+            && !matches!(job, Some(State::Running { .. } | State::Waiting(_)))
+            && w < (640.0 * self.scale).round() as i32;
+        let by = if compact { y + rh - bh - 4 } else { cy - bh / 2 };
         let mut note: Option<(String, u32)> = None;
 
         let busy: Option<(String, u32, u32)> = match job {
@@ -462,10 +613,14 @@ impl Store {
             text.draw(&mut self.cv, tx, base, &s, txt_col);
             left_limit = tx - pad;
         } else if st.desktop.is_some() {
+            if compact {
+                self.pad = (pad / 2).max(2);
+            }
             let mut r = right_edge;
             r = self.button(th, text, r, by, "Open", Hit::Open(ei), true);
             if self.show_desktop_btn {
-                r = self.button(th, text, r, by, "Add to desktop", Hit::Desktop(ei), false);
+                let label = if compact { "To desktop" } else { "Add to desktop" };
+                r = self.button(th, text, r, by, label, Hit::Desktop(ei), false);
             }
             if self.backend.is_some() {
                 let label = if self.confirm == Some(ei) {
@@ -474,8 +629,12 @@ impl Store {
                     "Uninstall"
                 };
                 r = self.button(th, text, r, by, label, Hit::Uninstall(ei), false);
+                if st.outdated || (e.package.is_empty() && e.version_hint == "latest") {
+                    r = self.button(th, text, r, by, "Update", Hit::Update(ei), st.outdated);
+                }
             }
-            left_limit = r;
+            left_limit = if compact { right_edge } else { r };
+            self.pad = pad;
         } else {
             match e.available(self.backend) {
                 Ok(()) => {
@@ -523,8 +682,15 @@ impl Store {
             Some((m, c)) => (m, c),
             None => (e.summary.to_string(), dim),
         };
-        let line = text.fit(&line, avail);
-        text.draw(&mut self.cv, tx, b2, &line, col);
+        if !compact {
+            let line = text.fit(&line, avail);
+            text.draw(&mut self.cv, tx, b2, &line, col);
+        } else if col != dim {
+            // an error replaces the name, the buttons are below
+            let line = text.fit(&line, avail);
+            self.cv.rect(tx, y + 2, avail, rh - bh - 8, th.menu_bg);
+            text.draw(&mut self.cv, tx, b1, &line, col);
+        }
     }
 }
 
@@ -591,6 +757,30 @@ mod tests {
     }
 
     #[test]
+    fn narrow_window_has_tab_arrows_and_a_draggable_bar() {
+        let mut s = Store::new(1, 2, 1.0, 360, 300, true);
+        let mut t = Text::new(FONT, 13.0).unwrap();
+        s.backend = Some(Backend::Kpkg);
+        s.select_tab(CATEGORIES.len() - 1);
+        s.render(&Theme::kyanite(), &mut t, &HashMap::new());
+        // the selected (last) tab was brought into view
+        assert!(s.hits.iter().any(|(_, h)| *h == Hit::TabsLeft));
+        assert!(s.hits.iter().any(|(_, h)| *h == Hit::Tab(CATEGORIES.len() - 1)));
+        assert!(s.tab_off > 0);
+        for _ in 0..20 {
+            s.scroll_tabs(-1);
+        }
+        s.select_tab(0);
+        s.render(&Theme::kyanite(), &mut t, &HashMap::new());
+        let (r, _) = *s.hits.iter().find(|(_, h)| *h == Hit::Thumb).expect("a handle");
+        s.grab_thumb(r.1 + 2);
+        s.drag_to(10_000);
+        assert_eq!(s.scroll, s.max_scroll());
+        s.drag_to(-10_000);
+        assert_eq!(s.scroll, 0);
+    }
+
+    #[test]
     fn scrolling_is_clamped() {
         let mut s = Store::new(1, 2, 1.0, 760, 200, true);
         s.scroll_by(10_000);
@@ -612,10 +802,11 @@ mod shot {
             Ok(p) => p,
             Err(_) => return,
         };
-        let mut s = Store::new(1, 2, 1.0, 780, 520, true);
+        let env = |k: &str, d: i32| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+        let mut s = Store::new(1, 2, 1.0, env("SHOT_W", 780), env("SHOT_H", 520), true);
         let mut t = Text::new(FONT, 13.0).unwrap();
         s.backend = Some(Backend::Apt);
-        s.status[1] = Status { desktop: Some("x".into()), icon: String::new(), version: Some("128.4.0esr".into()) };
+        s.status[1] = Status { desktop: Some("x".into()), icon: String::new(), version: Some("128.4.0esr".into()), outdated: false };
         s.frame = 3;
         let mut j = HashMap::new();
         j.insert("scite", State::Running { step: 1, total: 5, label: "Installing mawk scite xdg-utils".into() });

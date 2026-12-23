@@ -123,16 +123,67 @@ pub fn installed_version(package: &str) -> Option<String> {
             return Some(short_version(&v));
         }
     }
-    // kpkg keeps one record per package; use it when it is a plain text file.
-    if let Ok(s) = std::fs::read_to_string(format!("{}/var/lib/kpkg/pkgs/{}", root, package)) {
-        for l in s.lines() {
-            let l = l.trim();
-            if l.len() > 8 && l[..8].eq_ignore_ascii_case("version:") {
-                return Some(short_version(l[8..].trim()));
-            }
-        }
+    // kpkg: <name>/info is the index line, tab separated: name, version, ...
+    let info = std::fs::read_to_string(format!("{}/var/lib/kpkg/pkgs/{}/info", root, package)).ok()?;
+    info.lines().next()?.split('\t').nth(1).map(short_version)
+}
+
+// ------------------------------------------------------------
+// Versions of the apps that are not packages
+// ------------------------------------------------------------
+
+fn marker(id: &str) -> String {
+    format!("{}/.local/share/kyanite-store/versions/{}", util::home(), id)
+}
+
+/// Version recorded when the store installed the app.
+pub fn recorded_version(id: &str) -> Option<String> {
+    let s = std::fs::read_to_string(marker(id)).ok()?;
+    Some(s.trim().to_string()).filter(|v| !v.is_empty())
+}
+
+/// Is an installed app older than the recipe? Packages are the business of the
+/// package manager, and "latest" downloads cannot be compared without network.
+pub fn is_outdated(entry: &Entry, recorded: Option<&str>) -> bool {
+    entry.package.is_empty() && entry.version_hint != "latest" && recorded != Some(entry.version_hint)
+}
+
+/// The tag in the headers of `.../releases/latest`, which redirects to
+/// `.../releases/tag/<tag>`. (The API would work too, but it limits requests
+/// by IP address and phones often share one.)
+pub fn parse_tag(headers: &str) -> Option<String> {
+    let line = headers.lines().find(|l| l.to_ascii_lowercase().starts_with("location:"))?;
+    let tag = line.split_once("/releases/tag/")?.1.trim();
+    let safe = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
+    Some(tag.to_string()).filter(|t| !t.is_empty() && t.chars().all(safe))
+}
+
+fn curl(url: &str, dest: &str) -> Result<(), String> {
+    exec(&strs(&["curl", "-fsSL", "--retry", "3", "-o", dest, url]), false)
+}
+
+fn github_release(repo: &str, name: &str, suffix: &str, into: &str) -> Result<(), String> {
+    let cache = expand("~/.cache/kyanite-store");
+    std::fs::create_dir_all(&cache).map_err(|e| format!("cannot create {}: {}", cache, e))?;
+    let head = format!("{}/{}-release.txt", cache, name);
+    let latest = format!("https://github.com/{}/releases/latest", repo);
+    exec(&strs(&["curl", "-fsSI", "--retry", "3", "-o", &head, &latest]), false)?;
+    let text = std::fs::read_to_string(&head).map_err(|e| format!("cannot read {}: {}", head, e))?;
+    let _ = std::fs::remove_file(&head);
+    let tag = parse_tag(&text).ok_or_else(|| format!("No release found in {}", repo))?;
+    let dir = expand(into);
+    if recorded_version(name).as_deref() == Some(tag.as_str()) && Path::new(&dir).join(name).is_file() {
+        return Ok(());
     }
-    None
+    let file = format!("{}-{}-{}.tar.gz", name, tag, suffix);
+    let tar = format!("{}/{}", cache, file);
+    curl(&format!("https://github.com/{}/releases/download/{}/{}", repo, tag, file), &tar)?;
+    exec(&strs(&["mkdir", "-p", &dir]), false)?;
+    // the running program cannot be overwritten, but it can be unlinked
+    let _ = std::fs::remove_file(Path::new(&dir).join(name));
+    exec(&strs(&["tar", "-xzf", &tar, "-C", &dir, "--strip-components=1"]), false)?;
+    let _ = std::fs::remove_file(&tar);
+    write_file(&marker(name), &tag)
 }
 
 pub fn parse_dpkg_status(status: &str, package: &str) -> Option<String> {
@@ -401,6 +452,11 @@ fn run_step(backend: Backend, step: &Step, note: &mut dyn FnMut(bool)) -> Result
                 ],
                 false,
             )
+        }
+        Step::GithubRelease { repo, name, suffixes, into } => {
+            let suffix = pick_url(suffixes, std::env::consts::ARCH)
+                .ok_or_else(|| format!("No download for {}", std::env::consts::ARCH))?;
+            github_release(repo, name, suffix, into)
         }
         Step::AppendLine { path, line } => append_line(path, line),
         Step::Write {
@@ -773,9 +829,64 @@ pub fn start(entry: &'static Entry, backend: Backend, mode: Mode, jobs: &Jobs, n
         match result {
             Ok(()) => {
                 klog!("[Store] {} done", entry.id);
+                if mode == Mode::Uninstall {
+                    let _ = std::fs::remove_file(marker(entry.id));
+                } else if entry.package.is_empty() && entry.version_hint != "latest" {
+                    let _ = write_file(&marker(entry.id), entry.version_hint);
+                }
                 set(State::Done)
             }
             Err(e) => set(State::Failed(e)),
+        }
+    });
+}
+
+/// Job id of "Update all" (the package manager part).
+pub const SYSTEM_UPDATE: &str = "system-update";
+
+/// Refresh the lists and upgrade every package (on Kyanite, the base system too).
+pub fn start_system_update(backend: Backend, jobs: &Jobs, notify: Notify) {
+    {
+        let mut g = match jobs.lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        if g.get(SYSTEM_UPDATE).map_or(false, is_active) {
+            return;
+        }
+        g.insert(SYSTEM_UPDATE, State::Waiting("Waiting to update".to_string()));
+    }
+    notify();
+    let jobs = Arc::clone(jobs);
+    std::thread::spawn(move || {
+        let set = |st: State| {
+            if let Ok(mut g) = jobs.lock() {
+                g.insert(SYSTEM_UPDATE, st);
+            }
+            notify();
+        };
+        let _turn = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        let busy = |waiting: bool| {
+            if waiting {
+                set(State::Waiting("Waiting for the package manager".to_string()));
+            }
+        };
+        let mut note = busy;
+        set(State::Running { step: 0, total: 2, label: "Updating lists".to_string() });
+        let result = update(backend, &mut note).and_then(|()| {
+            set(State::Running { step: 1, total: 2, label: "Upgrading packages".to_string() });
+            let argv: &[&str] = match backend {
+                Backend::Apt => &["apt-get", "upgrade", "-y"],
+                Backend::Kpkg => &["kpkg", "upgrade"],
+            };
+            pm(strs(argv), &mut note)
+        });
+        match result {
+            Ok(()) => set(State::Done),
+            Err(e) => {
+                klog!("[Store] system update failed: {}", e);
+                set(State::Failed(e))
+            }
         }
     });
 }
@@ -794,6 +905,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn release_tags_and_outdated_apps() {
+        let h = "HTTP/2 302\r\nlocation: https://github.com/a/b/releases/tag/v0.0.2\r\n\r\n";
+        assert_eq!(parse_tag(h).as_deref(), Some("v0.0.2"));
+        assert_eq!(parse_tag("Location: https://github.com/a/b/releases/tag/x%20y\r\n"), None);
+        assert_eq!(parse_tag("location: https://github.com/a/b/releases\r\n"), None);
+        let e = |id| super::super::catalog::ENTRIES.iter().find(|e| e.id == id).unwrap();
+        assert!(is_outdated(e("zap"), None));
+        assert!(!is_outdated(e("zap"), Some("2.17.1")));
+        assert!(!is_outdated(e("scite"), None));
+        assert!(!is_outdated(e("kyanite-browser"), Some("v0.0.1")));
     }
 
     #[test]

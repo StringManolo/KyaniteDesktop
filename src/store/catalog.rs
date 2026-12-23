@@ -44,6 +44,16 @@ pub enum Step {
         urls: &'static [(&'static str, &'static str)],
         dest: &'static str,
     },
+    /// Download the newest GitHub release of `repo` and unpack it into `into`.
+    /// The asset is `<name>-<tag>-<suffix>.tar.gz`, with one top folder inside.
+    /// Nothing is downloaded when that tag is already installed.
+    GithubRelease {
+        repo: &'static str,
+        /// Also the id of the entry (the installed tag is recorded under it).
+        name: &'static str,
+        suffixes: &'static [(&'static str, &'static str)],
+        into: &'static str,
+    },
     /// Append a line to a file unless the file already has it.
     AppendLine {
         path: &'static str,
@@ -201,7 +211,15 @@ const OFFICE_BLAS_LINKS: &str = "d=/usr/lib/$(uname -m)-linux-gnu; for n in lapa
 // share/registry/main.xcd is a link to /etc, the real file is in .registry.
 const OFFICE_MAIN_XCD: &str = "f=/usr/lib/libreoffice/share/.registry/main.xcd; d=/etc/libreoffice/registry; mkdir -p $d && cp -f $f $d/main.xcd";
 
+// Kyanite Browser: the release tarballs of its own repo. The icon comes inside.
+const BROWSER_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Kyanite Browser\nComment=Lightweight web browser\nExec={home}/.local/opt/kyanite-browser/kyanite-browser %u\nTerminal=false\nIcon={home}/.local/opt/kyanite-browser/kyanite-browser.png\nCategories=Network;WebBrowser;\nMimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;\n";
+
 const KVNCS_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=KyaniteDesktop VNC Server\nComment=Share this desktop over VNC\nExec={home}/.local/opt/kvncs/kvncs\nTerminal=false\nIcon={home}/.local/share/icons/kyanite-store/kvncs.png\nCategories=Network;RemoteAccess;\n";
+
+/// Runs inside the rootfs: the downloads go next to Remmina's plugins and into PATH.
+const KVNC_PLUGIN_INSTALL: &str = r#"d=$(dirname "$(find /usr/lib -name remmina-plugin-vnc.so | head -n1)")
+if [ -f "$2" ]; then install -m 755 "$2" /usr/local/bin/cloudflared; fi
+install -m 644 "$1" "$d/remmina-plugin-kyanite.so""#;
 
 pub static ENTRIES: &[Entry] = &[
     Entry {
@@ -993,6 +1011,19 @@ pub static ENTRIES: &[Entry] = &[
             Step::Update,
             // the plugins are only "recommended" by the package: ask for them
             Step::Install(&["remmina", "remmina-plugin-rdp", "remmina-plugin-vnc"]),
+            // Kyanite VNC protocols: gtk-vnc viewer, ssh and cloudflared tunnels
+            Step::Optional(&Step::Install(&["libgtk-vnc-2.0-0", "openssh-client", "ssh-askpass", "curl", "ca-certificates"])),
+            Step::Run(&["mkdir", "-p", "~/.local/share"]),
+            Step::Optional(&Step::Download {
+                urls: &[("aarch64", "https://github.com/StringManolo/KyaniteDesktop/releases/download/store-kvncs/remmina-plugin-kyanite-aarch64.so"), ("arm", "https://github.com/StringManolo/KyaniteDesktop/releases/download/store-kvncs/remmina-plugin-kyanite-armv7.so")],
+                dest: "~/.local/share/kyanite-kvnc.so",
+            }),
+            Step::Optional(&Step::Download {
+                urls: &[("aarch64", "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64"), ("arm", "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm")],
+                dest: "~/.local/share/kyanite-cloudflared",
+            }),
+            Step::Optional(&Step::RunRoot(&["sh", "-c", KVNC_PLUGIN_INSTALL, "sh",
+                "~/.local/share/kyanite-kvnc.so", "~/.local/share/kyanite-cloudflared"])),
             Step::GtkFixup,
             Step::On(Backend::Kpkg, &Step::Write {
                 path: "~/.local/share/applications/org.remmina.Remmina.desktop",
@@ -1004,6 +1035,7 @@ pub static ENTRIES: &[Entry] = &[
         uninstall: &[
             Step::Remove(&["remmina", "remmina-plugin-rdp", "remmina-plugin-vnc"]),
             Step::RemovePath("~/.local/share/applications/org.remmina.Remmina.desktop"),
+            Step::Optional(&Step::RunRoot(&["sh", "-c", "rm -f /usr/lib/*/remmina/plugins/remmina-plugin-kyanite.so"])),
         ],
     },
     Entry {
@@ -1014,7 +1046,7 @@ pub static ENTRIES: &[Entry] = &[
         category: "Internet",
         desktop: "kvncs.desktop",
         package: "",
-        version_hint: "1.0",
+        version_hint: "1.5",
         backends: BOTH,
         arches: &["aarch64", "arm"],
         steps: &[
@@ -1064,6 +1096,56 @@ pub static ENTRIES: &[Entry] = &[
             Step::RemovePath("~/.local/share/icons/kyanite-store/kvncs.png"),
         ],
     },
+    Entry {
+        id: "kyanite-browser",
+        icon: include_bytes!("../../assets/store/kyanite-browser.png"),
+        name: "Kyanite Browser",
+        summary: "Lightweight web browser rendered on the CPU (prototype).",
+        category: "Internet",
+        desktop: "kyanite-browser.desktop",
+        package: "",
+        version_hint: "latest",
+        backends: BOTH,
+        arches: &["aarch64", "arm"],
+        steps: &[
+            Step::Update,
+            // same as VS Code: reinstall tar first, or unpacking can fail
+            Step::On(Backend::Kpkg, &Step::Optional(&Step::RunRoot(&["kpkg", "del", "tar", "--force"]))),
+            Step::Install(&["tar", "gzip", "curl"]),
+            Step::Install(&[
+                "libxkbcommon-x11-0",
+                "libxkbcommon0",
+                "libx11-6",
+                "libx11-xcb1",
+                "libxcb1",
+                "libxcb-xkb1",
+                "libxext6",
+                "libxfixes3",
+                "libxi6",
+                "libxcursor1",
+                "libfontconfig1",
+                "fonts-dejavu-core",
+                "ca-certificates",
+                "fonts-noto-cjk",
+                "fonts-noto-color-emoji",
+            ]),
+            Step::GithubRelease {
+                repo: "StringManolo/kyanite-browser",
+                name: "kyanite-browser",
+                suffixes: &[("aarch64", "arm64"), ("arm", "armhf")],
+                into: "~/.local/opt/kyanite-browser",
+            },
+            Step::Write {
+                path: "~/.local/share/applications/kyanite-browser.desktop",
+                content: BROWSER_DESKTOP,
+                only_root: false,
+            },
+        ],
+        uninstall: &[
+            Step::RemovePath("~/.local/opt/kyanite-browser"),
+            Step::RemovePath("~/.local/share/applications/kyanite-browser.desktop"),
+        ],
+    },
 ];
 
 impl Entry {
@@ -1099,7 +1181,7 @@ impl Step {
                 Some(p) if p.contains("installer") => "Running the installer".to_string(),
                 _ => "Configuring".to_string(),
             },
-            Step::Download { .. } => "Downloading".to_string(),
+            Step::Download { .. } | Step::GithubRelease { .. } => "Downloading".to_string(),
             Step::AppendLine { .. } | Step::Write { .. } => "Configuring".to_string(),
             Step::Optional(s) => s.label(),
             Step::GtkFixup => "Preparing the graphical libraries".to_string(),

@@ -350,7 +350,7 @@ impl App {
         let (x, y) = (x as usize, y as usize);
         if let Some((tab, page)) = self.help {
             if y < 44 { self.help = Some(((x.saturating_sub(16) / 86).min(4), 0)); }
-            else if y >= 474 { self.help = if x < 230 { None } else { Some((tab, (page + 1) % 2)) }; }
+            else if y >= 474 { self.help = if x < 230 { None } else { Some((tab, (page + 1) % 3)) }; }
             return;
         }
         if self.logs {

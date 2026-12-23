@@ -809,6 +809,8 @@ impl Panel {
             Event::ButtonRelease(e) => {
                 if self.is_desk(e.event) {
                     self.desk_release(e.event_x as i32, e.event_y as i32, e.detail);
+                } else if self.is_store(e.event) {
+                    self.store_release(e.detail);
                 }
             }
             Event::KeyPress(e) => self.on_key(e.event, e.detail, u16::from(e.state)),

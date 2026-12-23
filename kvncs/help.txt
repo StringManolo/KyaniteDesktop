@@ -13,6 +13,15 @@ A random link changes on every restart or reconnect.
 
 If a browser says the site does not exist, wait two minutes and try again.
 == Remmina
+Easiest: install Remmina from the Kyanite Store (reinstall it if you already had it). In a new profile choose one Protocol:
+- Kyanite VNC - Same network: PHONE_IP:5900
+- Kyanite VNC - Cloudflare: the link name. Browser must be unticked here.
+- Kyanite VNC - bore (SSH): bore.pub:PORT, the key file kvncs_key, VNC port 5901
+- Kyanite VNC - Web browser: the link. Browser ticked.
+Type the VNC password and press Connect. No commands needed. A key with a passphrase asks for it.
+
+Without the plugin:
+
 Same network: protocol VNC, server PHONE_IP:5900.
 
 Internet, bore mode (encrypted, key only):

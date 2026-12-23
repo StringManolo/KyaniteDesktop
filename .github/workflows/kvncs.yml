@@ -29,3 +29,25 @@ jobs:
           gh release view store-kvncs >/dev/null 2>&1 || gh release create store-kvncs --prerelease \
             --title "VNC Server for the Kyanite Store" --notes "Built by .github/workflows/kvncs.yml"
           gh release upload store-kvncs dist/* --clobber
+
+  plugin:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - name: Build the Remmina plugin against Debian trixie
+        run: |
+          set -euo pipefail
+          mkdir dist
+          for p in linux/arm64:aarch64 linux/arm/v7:armv7 linux/amd64:x86_64; do
+            docker run --rm --platform "${p%:*}" -v "$PWD:/w" -w /w debian:trixie sh -ec "
+              apt-get update -qq
+              apt-get install -y -qq gcc pkg-config libgtk-3-dev libgtk-vnc-2.0-dev remmina-dev >/dev/null
+              sh kvncs/plugin/build.sh dist/remmina-plugin-kyanite-${p#*:}.so"
+          done
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload store-kvncs dist/* --clobber

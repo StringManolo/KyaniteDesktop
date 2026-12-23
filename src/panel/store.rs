@@ -73,7 +73,7 @@ impl Panel {
         let h = ((520.0 * self.scale).round() as i32).min(max_h).max(160);
         let aux = CreateWindowAux::new()
             .background_pixel(self.theme.menu_bg)
-            .event_mask(super::files::files_event_mask());
+            .event_mask(super::files::files_event_mask() | EventMask::BUTTON_RELEASE);
         let _ = self.conn.create_window(
             0,
             win,
@@ -273,7 +273,37 @@ impl Panel {
         self.store_redraw();
     }
 
+    pub(super) fn store_release(&mut self, button: u8) {
+        if button == 1 && self.store.as_mut().map_or(false, |s| s.drag.take().is_some()) {
+            self.store_redraw();
+        }
+    }
+
+    fn store_update_all(&mut self) {
+        let (backend, apps) = match self.store.as_ref() {
+            Some(s) => match s.backend {
+                Some(b) => (b, s.to_refresh()),
+                None => return,
+            },
+            None => return,
+        };
+        installer::start_system_update(backend, &self.store_jobs, self.store_notifier());
+        for ei in apps {
+            self.store_run(ei, Mode::Install);
+        }
+        self.store_note_running();
+        self.store_ensure_ticker();
+        self.store_redraw();
+    }
+
     pub(super) fn store_motion(&mut self, x: i32, y: i32) {
+        if let Some(s) = self.store.as_mut() {
+            if s.drag.is_some() {
+                s.drag_to(y);
+                self.store_redraw();
+                return;
+            }
+        }
         let changed = match self.store.as_mut() {
             Some(s) => {
                 let h = s.hit_at(x, y);
@@ -343,6 +373,27 @@ impl Panel {
                         self.store_redraw();
                     }
                     Some(Hit::Open(ei)) => self.store_open_app(ei),
+                    Some(Hit::Update(ei)) => self.store_run(ei, Mode::Install),
+                    Some(Hit::UpdateAll) => self.store_update_all(),
+                    Some(Hit::TabsLeft) | Some(Hit::TabsRight) => {
+                        if let Some(s) = self.store.as_mut() {
+                            s.scroll_tabs(if hit == Some(Hit::TabsLeft) { -1 } else { 1 });
+                        }
+                        self.store_redraw();
+                    }
+                    Some(Hit::Thumb) => {
+                        if let Some(s) = self.store.as_mut() {
+                            s.grab_thumb(y);
+                        }
+                        self.store_redraw();
+                    }
+                    Some(Hit::Track(up)) => {
+                        if let Some(s) = self.store.as_mut() {
+                            let d = s.page();
+                            s.scroll_by(if up { -d } else { d });
+                        }
+                        self.store_redraw();
+                    }
                     Some(Hit::Desktop(ei)) => {
                         let path = self
                             .store
@@ -358,8 +409,13 @@ impl Panel {
             }
             4 | 5 => {
                 if let Some(s) = self.store.as_mut() {
-                    let d = s.page();
-                    s.scroll_by(if button == 4 { -d } else { d });
+                    let dir = if button == 4 { -1 } else { 1 };
+                    if s.on_tabs(y) {
+                        s.scroll_tabs(dir);
+                    } else {
+                        let d = s.page();
+                        s.scroll_by(dir * d);
+                    }
                 }
                 self.store_redraw();
             }
