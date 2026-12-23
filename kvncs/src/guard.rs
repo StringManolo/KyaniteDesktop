@@ -3,7 +3,7 @@
 use std::{collections::{HashMap, HashSet}, fs, io::{self, Read, Write}, net::{Shutdown, TcpListener, TcpStream},
     process::Command, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}, thread, time::{Duration, Instant}};
 
-/// Name used for connections that arrive through cloudflared: they all share it,
+/// Name for tunnel connections without a client address: they all share it,
 /// so it is delayed but never blacklisted (that would lock the owner out).
 const TUNNEL: &str = "tunnel";
 
@@ -39,19 +39,24 @@ impl Guard {
         for c in self.conns.lock().unwrap().drain(..) { let _ = c.shutdown(Shutdown::Both); }
     }
     /// Accept loop; ends (closing the listener) when `stop` is set.
-    pub fn serve(self: &Arc<Self>, l: TcpListener, backend: u16, tunnel: bool, stop: Arc<AtomicBool>) {
+    pub fn serve(self: &Arc<Self>, l: TcpListener, backend: u16, stop: Arc<AtomicBool>) {
         let g = self.clone();
         let _ = l.set_nonblocking(true);
+        // Loopback listeners are only fed by a relay: all clients look the same.
+        let relay = l.local_addr().map_or(false, |a| a.ip().is_loopback());
         thread::spawn(move || while !stop.load(Ordering::Relaxed) {
             let Ok((c, addr)) = l.accept() else { thread::sleep(Duration::from_millis(100)); continue };
-            let ip = if tunnel { TUNNEL.to_string() } else { addr.ip().to_string() };
+            let ip = if relay { TUNNEL.to_string() } else { addr.ip().to_string() };
             if let Err(why) = g.admit(&ip) { g.log(&ip, why); continue; }
             let g = g.clone();
             thread::spawn(move || g.client(c, ip, backend));
         });
     }
+    pub fn release(&self, ip: &str) {
+        if let Some(p) = self.peers.lock().unwrap().get_mut(ip) { p.busy = false; }
+    }
     /// One handshake at a time per address, so guesses cannot run in parallel.
-    fn admit(&self, ip: &str) -> Result<(), &'static str> {
+    pub fn admit(&self, ip: &str) -> Result<(), &'static str> {
         if self.banned.lock().unwrap().contains(ip) { return Err("rejected: blacklisted"); }
         let mut peers = self.peers.lock().unwrap();
         let p = peers.entry(ip.into()).or_default();
@@ -60,7 +65,7 @@ impl Guard {
         p.busy = true;
         Ok(())
     }
-    fn client(&self, mut c: TcpStream, ip: String, backend: u16) {
+    pub fn client(&self, mut c: TcpStream, ip: String, backend: u16) {
         let _ = c.set_nonblocking(false);
         let result = handshake(&mut c, backend);
         {

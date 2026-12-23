@@ -1,5 +1,6 @@
 //! KyaniteDesktop VNC Server: a small window that configures and runs x11vnc.
 mod guard;
+mod web;
 use std::{env, fs, net::{TcpListener, UdpSocket}, process::{Child, Command, Stdio}, thread, time::{Duration, Instant},
     sync::{Arc, atomic::{AtomicBool, Ordering}}};
 use x11rb::{connection::Connection, protocol::{xproto::*, Event}, wrapper::ConnectionExt as _, COPY_DEPTH_FROM_PARENT};
@@ -7,9 +8,9 @@ use x11rb::{connection::Connection, protocol::{xproto::*, Event}, wrapper::Conne
 const W: usize = 460;
 const H: usize = 520;
 const LABELS: [&str; 5] = ["IP (empty = all)", "Port", "Password (8)", "Retry every (s)", "Your hostname"];
-const MODES: [&str; 3] = ["Local network only", "Internet: random URL", "Internet: my domain"];
+const MODES: [&str; 4] = ["Local network only", "Internet: random URL", "Internet: my domain", "Internet: Remmina (bore)"];
 
-struct App { f: [String; 5], focus: usize, mode: usize, auto: bool, on: bool, logs: bool, status: String, url: String,
+struct App { f: [String; 5], focus: usize, mode: usize, auto: bool, on: bool, logs: bool, help: Option<usize>, remember: bool, web: bool, status: String, url: String,
     ips: Vec<String>, buf: Vec<u8>, font: fontdue::Font, dir: String, guard: Arc<guard::Guard>,
     vnc: Option<Child>, cf: Option<Child>, login: Option<Child>, stop: Arc<AtomicBool>, backend: u16, tunnel_port: u16,
     listening: bool, checked: Instant }
@@ -60,6 +61,17 @@ impl App {
     }
     fn draw(&mut self) {
         self.rect(0, 0, W, H, 0x1e1e24);
+        if let Some(page) = self.help {
+            let rows: Vec<String> = include_str!("../GUIDE.md").lines()
+                .flat_map(|l| { let c: Vec<char> = l.chars().collect();
+                    if c.is_empty() { vec![String::new()] } else { c.chunks(50).map(|p| p.iter().collect()).collect() } })
+                .collect();
+            for (n, l) in rows.iter().skip(page * 21).take(21).enumerate() { self.text(16, 24 + 21 * n as i32, l); }
+            if page * 21 >= rows.len() { self.help = Some(0); }
+            self.button(16, 474, 208, 0x44445a, "Back");
+            self.button(236, 474, 208, 0x44445a, "Next page");
+            return;
+        }
         if self.logs {
             let log = fs::read_to_string(format!("{}/access.log", self.dir)).unwrap_or_else(|_| "No entries yet".into());
             let chars: Vec<String> = log.lines().rev().take(22).map(String::from).collect();
@@ -77,26 +89,34 @@ impl App {
         for i in 0..5 {
             let y = 12 + i * 40;
             self.text(16, y as i32 + 22, LABELS[i]);
-            let v = if i == 2 { "*".repeat(self.f[2].len()) } else { self.f[i].clone() };
+            let v = if i == 2 && self.f[2].is_empty() && fs::metadata(format!("{}/passwd", self.dir)).is_ok() { "(saved)".into() }
+                else if i == 2 { "*".repeat(self.f[2].len()) } else { self.f[i].clone() };
             self.button(160, y, 284, if self.focus == i { 0x96263a } else { 0x34343e }, &v);
         }
-        self.button(16, 216, 428, 0x34343e, if self.auto { "[x] Auto-reconnect" } else { "[ ] Auto-reconnect" });
-        self.button(16, 258, 428, 0x34343e, &format!("Mode: {}  (tap to change)", MODES[self.mode]));
+        self.button(16, 216, 208, 0x34343e, if self.auto { "[x] Auto-reconnect" } else { "[ ] Auto-reconnect" });
+        self.button(236, 216, 208, 0x34343e, if self.remember { "[x] Remember password" } else { "[ ] Remember password" });
+        self.button(16, 258, 320, 0x34343e, &format!("Mode: {}", MODES[self.mode]));
+        self.button(340, 258, 104, 0x34343e, if self.web { "[x] Web" } else { "[ ] Web" });
         self.button(16, 300, 134, 0x44445a, "Detect IP");
         self.button(163, 300, 134, 0x44445a, "CF login");
         self.button(310, 300, 134, 0x44445a, "Logs");
         let (c, label) = if self.on { (0x96263a, "Stop") } else { (0x2c7a48, "Start") };
         self.button(16, 342, 428, c, label);
+        self.button(16, 474, 428, 0x44445a, "Help: accounts, fixed URL, login");
         let (status, url) = (self.status.clone(), self.url.clone());
-        self.lines(398, 3, &status);
-        self.lines(462, 3, &url);
+        self.lines(394, 2, &status);
+        self.lines(438, 2, &url);
+    }
+    fn open_tunnel(&self, t: TcpListener) {
+        let (g, stop) = (self.guard.clone(), self.stop.clone());
+        if self.web && self.mode != 3 { web::serve(t, g, self.backend, stop); } else { g.serve(t, self.backend, stop); }
     }
     /// Listener for LAN clients; fails while the IP does not exist (network down).
     fn listen(&mut self) -> Result<(), String> {
         let ip = if self.f[0].is_empty() { "0.0.0.0" } else { &self.f[0] };
         let l = TcpListener::bind(format!("{ip}:{}", self.f[1])).map_err(|e| format!("Cannot listen: {e}"))?;
         self.stop = Arc::new(AtomicBool::new(false));
-        self.guard.serve(l, self.backend, false, self.stop.clone());
+        self.guard.serve(l, self.backend, self.stop.clone());
         self.listening = true;
         Ok(())
     }
@@ -113,8 +133,9 @@ impl App {
     fn spawn_tunnel(&mut self) -> Result<(), String> {
         kill(&mut self.cf);
         if self.mode == 0 { return Ok(()); }
+        if self.mode == 3 { return self.spawn_bore(); }
         let log = fs::File::create(format!("{}/cloudflared.log", self.dir)).map_err(|e| e.to_string())?;
-        let target = format!("tcp://127.0.0.1:{}", self.tunnel_port);
+        let target = format!("{}://127.0.0.1:{}", if self.web { "http" } else { "tcp" }, self.tunnel_port);
         let mut c = Command::new(cloudflared());
         c.args(["tunnel", "--no-autoupdate"]);
         if self.mode == 1 {
@@ -133,9 +154,22 @@ impl App {
             if fs::metadata(&cred).is_err() { run(&["tunnel", "--credentials-file", &cred, "create", &name])?; }
             run(&["tunnel", "route", "dns", &name, &host])?;
             c.args(["run", "--credentials-file", &cred, "--url", &target, &name]);
-            self.url = format!("Client: cloudflared access tcp --hostname {host} --url localhost:5901");
+            self.url = if self.web { format!("Open in any browser: https://{host}") }
+                else { format!("Client: cloudflared access tcp --hostname {host} --url localhost:5901") };
         }
         self.cf = Some(c.stdout(Stdio::null()).stderr(log).spawn().map_err(|e| format!("cloudflared: {e}"))?);
+        Ok(())
+    }
+    /// Raw TCP through the public relay bore.pub: any VNC viewer can connect.
+    fn spawn_bore(&mut self) -> Result<(), String> {
+        let log = fs::File::create(format!("{}/bore.log", self.dir)).map_err(|e| e.to_string())?;
+        // Ask for the same public port as last time, so the address stays put.
+        let want = fs::read_to_string(format!("{}/boreport", self.dir)).unwrap_or_else(|_| "0".into());
+        let bore = format!("{}/.local/opt/kvncs/bore", env::var("HOME").unwrap_or_else(|_| "/root".into()));
+        self.cf = Some(Command::new(bore).env("NO_COLOR", "1")
+            .args(["local", &self.tunnel_port.to_string(), "--to", "bore.pub", "--port", want.trim()])
+            .stdout(log).stderr(Stdio::null()).spawn().map_err(|e| format!("bore: {e}"))?);
+        self.url = "Waiting for the address...".into();
         Ok(())
     }
     fn halt(&mut self) {
@@ -144,6 +178,7 @@ impl App {
         kill(&mut self.vnc);
         kill(&mut self.cf);
         (self.on, self.listening) = (false, false);
+        if !self.remember { let _ = fs::remove_file(format!("{}/passwd", self.dir)); }
         self.url.clear();
     }
     fn start(&mut self) -> Result<(), String> {
@@ -158,12 +193,12 @@ impl App {
             if !ok { return Err("Could not store the password".into()); }
         }
         let _ = fs::write(format!("{}/conf", self.dir),
-            format!("{ip}\n{port}\n{retry}\n{host}\n{}\n{}\n", self.mode, self.auto as u8));
+            format!("{ip}\n{port}\n{retry}\n{host}\n{}\n{}\n{}\n{}\n", self.mode, self.auto as u8, self.remember as u8, self.web as u8));
         self.backend = free_port();
         let t = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
         self.tunnel_port = t.local_addr().map_err(|e| e.to_string())?.port();
         self.listen()?;
-        self.guard.serve(t, self.backend, true, self.stop.clone());
+        self.open_tunnel(t);
         self.on = true;
         self.checked = Instant::now();
         self.spawn_vnc()?;
@@ -184,13 +219,13 @@ impl App {
             thread::sleep(Duration::from_millis(300));
             if let Ok(t) = TcpListener::bind(("127.0.0.1", self.tunnel_port)) {
                 self.stop = Arc::new(AtomicBool::new(false));
-                self.guard.serve(t, self.backend, true, self.stop.clone());
+                self.open_tunnel(t);
             }
             self.status = "Network lost, waiting for the IP".into();
             self.guard.log("-", "IP disappeared");
         } else if !ip_gone && !self.listening {
             let l = TcpListener::bind(format!("{}:{}", if ip.is_empty() { "0.0.0.0" } else { &ip }, self.f[1]));
-            if let Ok(l) = l { self.guard.serve(l, self.backend, false, self.stop.clone()); self.listening = true; fixed.push("listener"); }
+            if let Ok(l) = l { self.guard.serve(l, self.backend, self.stop.clone()); self.listening = true; fixed.push("listener"); }
         }
         if !alive(&mut self.vnc) && self.spawn_vnc().is_ok() { fixed.push("x11vnc"); }
         if self.mode != 0 && !alive(&mut self.cf) && self.spawn_tunnel().is_ok() { fixed.push("cloudflared"); }
@@ -213,11 +248,25 @@ impl App {
     /// Pick up URLs from the logs, login result and periodic reconnection.
     fn poll(&mut self) -> bool {
         let mut changed = false;
+        if self.on && self.mode == 3 && self.url.starts_with("Waiting") {
+            let log = fs::read_to_string(format!("{}/bore.log", self.dir)).unwrap_or_default();
+            if let Some(addr) = log.split("listening at ").nth(1).and_then(|l| l.split_whitespace().next()) {
+                if let Some(port) = addr.rsplit(':').next() { let _ = fs::write(format!("{}/boreport", self.dir), port); }
+                let _ = fs::write(format!("{}/url.txt", self.dir), addr);
+                self.url = format!("Remmina (VNC): {addr}");
+                changed = true;
+            } else if !alive(&mut self.cf) {
+                // The old port may be taken: ask for a random one next time.
+                let _ = fs::remove_file(format!("{}/boreport", self.dir));
+                self.url = "bore failed, see ~/.config/kvncs/bore.log".into();
+                changed = true;
+            }
+        }
         let find = |file: String, key: &str| fs::read_to_string(file).ok()
             .and_then(|l| l.split_whitespace().find(|w| w.starts_with("https://") && w.contains(key)).map(String::from));
         if self.mode == 1 && self.url.starts_with("Waiting") {
             if let Some(u) = find(format!("{}/cloudflared.log", self.dir), ".trycloudflare.com") {
-                self.url = u.replace("https://", "");
+                self.url = u;
                 let _ = fs::write(format!("{}/url.txt", self.dir), &self.url);
                 changed = true;
             }
@@ -248,14 +297,21 @@ impl App {
     }
     fn click(&mut self, x: i16, y: i16) {
         let (x, y) = (x as usize, y as usize);
+        if let Some(page) = self.help {
+            if y >= 474 { self.help = if x < 230 { None } else { Some(page + 1) }; }
+            return;
+        }
         if self.logs {
             if y >= 474 { if x < 230 { self.logs = false; } else { self.guard.clear_blacklist(); } }
             return;
         }
         match y {
             12..=211 if (y - 12) % 40 < 34 => self.focus = (y - 12) / 40,
-            216..=249 => self.auto = !self.auto,
-            258..=291 if !self.on => self.mode = (self.mode + 1) % 3,
+            216..=249 if x < 230 => self.auto = !self.auto,
+            216..=249 => self.remember = !self.remember,
+            474..=507 => self.help = Some(0),
+            258..=291 if !self.on && x < 338 => self.mode = (self.mode + 1) % 4,
+            258..=291 if !self.on => self.web = !self.web,
             300..=333 if x < 150 => {
                 if self.ips.is_empty() { self.ips = ips(); }
                 if self.ips.is_empty() { self.status = "No IP found: type it, or leave it empty".into(); }
@@ -282,11 +338,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let l: Vec<&str> = conf.lines().collect();
     let get = |i: usize, d: &str| l.get(i).map_or(d.to_string(), |v| v.to_string());
     let f = [get(0, ""), get(1, "5900"), String::new(), get(2, "30"), get(3, "")];
-    let (mode, auto) = (get(4, "0").parse().unwrap_or(0) % 3, get(5, "1") == "1");
+    let (mode, auto) = (get(4, "0").parse().unwrap_or(0) % 4, get(5, "1") == "1");
     fs::create_dir_all(&dir)?;
+    let (remember, web) = (get(6, "1") == "1", get(7, "1") == "1");
     let guard = guard::Guard::new(&dir);
     let font = fontdue::Font::from_bytes(&include_bytes!("../../assets/font.ttf")[..], Default::default())?;
-    let mut app = App { f, focus: 2, mode, auto, on: false, logs: false, status: "Set a password and press Start".into(), url: String::new(),
+    let mut app = App { f, focus: 2, mode, auto, on: false, logs: false, help: None, remember, web, status: "Set a password and press Start".into(), url: String::new(),
         ips: vec![], buf: vec![0; W * H * 4], font, dir, guard, vnc: None, cf: None, login: None, stop: Default::default(),
         backend: 0, tunnel_port: 0, listening: false, checked: Instant::now() };
 

@@ -1020,7 +1020,7 @@ pub static ENTRIES: &[Entry] = &[
         steps: &[
             Step::Update,
             Step::On(Backend::Kpkg, &Step::RunRoot(&["kpkg", "add", "mawk", "net-tools", "grep", "xauth", "--force"])),
-            Step::Install(&["x11vnc", "curl", "ca-certificates"]),
+            Step::Install(&["x11vnc", "curl", "ca-certificates", "tar"]),
             Step::Run(&["mkdir", "-p", "~/.local/opt/kvncs", "~/.local/share/icons/kyanite-store"]),
             Step::Download {
                 urls: &[("aarch64", "https://github.com/StringManolo/KyaniteDesktop/releases/download/store-kvncs/kvncs-aarch64"), ("arm", "https://github.com/StringManolo/KyaniteDesktop/releases/download/store-kvncs/kvncs-armv7")],
@@ -1032,6 +1032,18 @@ pub static ENTRIES: &[Entry] = &[
                 dest: "~/.local/opt/kvncs/cloudflared",
             },
             Step::Run(&["chmod", "+x", "~/.local/opt/kvncs/cloudflared"]),
+            Step::Download {
+                urls: &[("*", "https://github.com/novnc/noVNC/archive/refs/tags/v1.6.0.tar.gz")],
+                dest: "~/.local/opt/kvncs/novnc.tar.gz",
+            },
+            Step::Download {
+                urls: &[("aarch64", "https://github.com/ekzhang/bore/releases/download/v0.6.0/bore-v0.6.0-aarch64-unknown-linux-musl.tar.gz"),
+                    ("arm", "https://github.com/ekzhang/bore/releases/download/v0.6.0/bore-v0.6.0-armv7-unknown-linux-musleabihf.tar.gz")],
+                dest: "~/.local/opt/kvncs/bore.tar.gz",
+            },
+            Step::Run(&["tar", "-xzf", "~/.local/opt/kvncs/bore.tar.gz", "-C", "~/.local/opt/kvncs"]),
+            Step::Run(&["mkdir", "-p", "~/.local/opt/kvncs/novnc"]),
+            Step::Run(&["tar", "-xzf", "~/.local/opt/kvncs/novnc.tar.gz", "-C", "~/.local/opt/kvncs/novnc", "--strip-components=1"]),
             Step::Run(&["chmod", "+x", "~/.local/opt/kvncs/kvncs"]),
             Step::Download {
                 urls: &[("*", "https://raw.githubusercontent.com/StringManolo/KyaniteDesktop/main/assets/store/kvncs.png")],

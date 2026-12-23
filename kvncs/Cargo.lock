@@ -69,9 +69,10 @@ dependencies = [
 
 [[package]]
 name = "kvncs"
-version = "1.1.0"
+version = "1.3.0"
 dependencies = [
  "fontdue",
+ "sha1_smol",
  "x11rb",
 ]
 
@@ -99,6 +100,12 @@ dependencies = [
  "linux-raw-sys",
  "windows-sys 0.101.0",
 ]
+
+[[package]]
+name = "sha1_smol"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbfa15b3dddfee50a0fff136974b3e1bde555604ba463834a7eb7deb6417705d"
 
 [[package]]
 name = "ttf-parser"
