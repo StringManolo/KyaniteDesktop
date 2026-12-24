@@ -5,9 +5,11 @@
 
 pub mod catalog;
 pub mod installer;
+pub mod sizes;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use crate::apps;
 use crate::draw::{Canvas, Text};
@@ -28,6 +30,7 @@ pub enum Hit {
     Desktop(usize),
     ClearSearch,
     Update(usize),
+    Cancel(usize),
     UpdateAll,
     TabsLeft,
     TabsRight,
@@ -66,6 +69,13 @@ pub struct Store {
     tab_off: i32,
     /// Bring the selected tab into view on the next draw.
     reveal_tab: bool,
+    /// Pressed button, and where: it only fires if the finger lifts on it
+    /// without having moved.
+    armed: Option<(Hit, i32, i32)>,
+    /// Estimated MB per entry, filled by a background thread.
+    pub sizes: Arc<Mutex<Vec<Option<u64>>>>,
+    /// Pointer events change the picture: draw once per batch of events.
+    pub dirty: bool,
     pub hover: Option<Hit>,
     /// Text of the search box (the window types into it).
     pub query: String,
@@ -133,6 +143,9 @@ impl Store {
             cat: 0,
             scroll: 0,
             drag: None,
+            armed: None,
+            sizes: Default::default(),
+            dirty: false,
             thumb: (0, 0),
             tab_off: 0,
             reveal_tab: true,
@@ -268,7 +281,7 @@ impl Store {
     }
 
     fn scrollbar_w(&self) -> i32 {
-        ((14.0 * self.scale).round() as i32).max(12)
+        ((18.0 * self.scale).round() as i32).max(16)
     }
 
     /// Move the list so that the handle follows the pointer.
@@ -284,6 +297,54 @@ impl Store {
 
     pub fn grab_thumb(&mut self, y: i32) {
         self.drag = Some(y - self.thumb.0);
+    }
+
+    pub fn press(&mut self, x: i32, y: i32) {
+        self.armed = None;
+        match self.hit_at(x, y) {
+            Some(Hit::Thumb) => self.grab_thumb(y),
+            Some(Hit::Track(up)) => {
+                let d = self.page();
+                self.scroll_by(if up { -d } else { d });
+            }
+            h => self.armed = h.map(|h| (h, x, y)),
+        }
+        self.dirty = true;
+    }
+
+    pub fn motion(&mut self, x: i32, y: i32) {
+        if self.drag.is_some() {
+            self.drag_to(y);
+            self.dirty = true;
+            return;
+        }
+        let slop = (10.0 * self.scale).round() as i32;
+        if let Some((_, px, py)) = self.armed {
+            if (x - px).abs() > slop || (y - py).abs() > slop {
+                self.armed = None;
+            }
+        }
+        let h = self.hit_at(x, y);
+        if h != self.hover {
+            self.hover = h;
+            self.dirty = true;
+        }
+    }
+
+    /// The button that was clicked, if any.
+    pub fn release(&mut self, x: i32, y: i32) -> Option<Hit> {
+        self.dirty |= self.drag.take().is_some();
+        let (hit, _, _) = self.armed.take()?;
+        (self.hit_at(x, y) == Some(hit)).then_some(hit)
+    }
+
+    /// Wheel events (finger drags send them too) scroll only from the bar.
+    pub fn wheel(&mut self, x: i32, y: i32, dir: i32) {
+        if self.drag.is_none() && self.max_scroll() > 0 && x >= self.w - self.scrollbar_w() && y >= self.head() {
+            let d = self.page() / 3;
+            self.scroll_by(dir * d.max(1));
+            self.dirty = true;
+        }
     }
 
     /// Is this height on the row of the category tabs?
@@ -588,6 +649,7 @@ impl Store {
         let failed = matches!(job, Some(State::Failed(_)));
         let bh = (28.0 * self.scale).round() as i32;
         // in a narrow window the buttons of an installed app take the second line
+        let size = self.sizes.lock().ok().and_then(|g| g.get(ei).copied().flatten());
         let compact = st.desktop.is_some()
             && !matches!(job, Some(State::Running { .. } | State::Waiting(_)))
             && w < (640.0 * self.scale).round() as i32;
@@ -604,11 +666,13 @@ impl Store {
         if let Some((label, spin_col, txt_col)) = busy {
             let r = (9.0 * self.scale).round() as i32;
             let dot = (1.7 * self.scale).max(1.2);
-            spinner(&mut self.cv, right_edge - r - 2, cy, r, dot, self.frame, spin_col);
-            let maxw = (250.0 * self.scale).round() as i32;
+            let by = cy - bh / 2;
+            let edge = self.button(th, text, right_edge, by, "Cancel", Hit::Cancel(ei), false);
+            spinner(&mut self.cv, edge - r - 2, cy, r, dot, self.frame, spin_col);
+            let maxw = ((250.0 * self.scale).round() as i32).min(edge - 2 * r - 2 * pad - 110).max(20);
             let s = text.fit(&label, maxw);
             let tw = text.measure(&s);
-            let tx = right_edge - 2 * r - 2 * pad - tw;
+            let tx = edge - 2 * r - 2 * pad - tw;
             let base = text.baseline(cy - bh / 2, bh);
             text.draw(&mut self.cv, tx, base, &s, txt_col);
             left_limit = tx - pad;
@@ -681,6 +745,10 @@ impl Store {
         let (line, col) = match note {
             Some((m, c)) => (m, c),
             None => (e.summary.to_string(), dim),
+        };
+        let line = match size {
+            Some(mb) if st.desktop.is_none() && col == dim => format!("{} \u{b7} {}", sizes::label(mb), line),
+            _ => line,
         };
         if !compact {
             let line = text.fit(&line, avail);

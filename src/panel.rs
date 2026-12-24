@@ -565,6 +565,8 @@ struct Panel {
     store: Option<crate::store::Store>,
     store_jobs: crate::store::installer::Jobs,
     store_tick: Arc<std::sync::atomic::AtomicBool>,
+    /// The last install clicked, to ignore a double tap on its "Cancel".
+    store_started: Option<(usize, std::time::Instant)>,
 }
 
 impl Panel {
@@ -810,7 +812,7 @@ impl Panel {
                 if self.is_desk(e.event) {
                     self.desk_release(e.event_x as i32, e.event_y as i32, e.detail);
                 } else if self.is_store(e.event) {
-                    self.store_release(e.detail);
+                    self.store_release(e.event_x as i32, e.event_y as i32, e.detail);
                 }
             }
             Event::KeyPress(e) => self.on_key(e.event, e.detail, u16::from(e.state)),
@@ -972,6 +974,7 @@ impl Panel {
             self.dirty_desk = false;
             self.desk_redraw_all();
         }
+        self.store_flush();
     }
 }
 
@@ -1194,6 +1197,7 @@ pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
         store: None,
         store_jobs: crate::store::installer::new_jobs(),
         store_tick: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        store_started: None,
     };
     panel.load_keymap();
     panel.pins_load();

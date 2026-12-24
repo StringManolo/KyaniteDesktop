@@ -17,6 +17,7 @@ use super::Panel;
 use crate::apps;
 use crate::store::catalog::ENTRIES;
 use crate::store::installer::{self, Mode};
+use crate::store::sizes::Index;
 use crate::store::{Hit, Store};
 use crate::textedit as te;
 use crate::xfmt;
@@ -109,6 +110,7 @@ impl Panel {
         let _ = self.conn.flush();
         self.store_redraw();
         self.store_ensure_ticker();
+        self.store_load_sizes();
     }
 
     /// Remember which installs are running, so the end of one is noticed.
@@ -164,6 +166,7 @@ impl Panel {
         if finished {
             // a new launcher may have appeared: the Applications menu reads the folders every time it opens
             klog!("[Store] an install finished");
+            self.store_load_sizes();
         }
         self.store_redraw();
     }
@@ -273,9 +276,12 @@ impl Panel {
         self.store_redraw();
     }
 
-    pub(super) fn store_release(&mut self, button: u8) {
-        if button == 1 && self.store.as_mut().map_or(false, |s| s.drag.take().is_some()) {
-            self.store_redraw();
+    pub(super) fn store_release(&mut self, x: i32, y: i32, button: u8) {
+        if button != 1 {
+            return;
+        }
+        if let Some(hit) = self.store.as_mut().and_then(|s| s.release(x, y)) {
+            self.store_click(hit);
         }
     }
 
@@ -298,23 +304,7 @@ impl Panel {
 
     pub(super) fn store_motion(&mut self, x: i32, y: i32) {
         if let Some(s) = self.store.as_mut() {
-            if s.drag.is_some() {
-                s.drag_to(y);
-                self.store_redraw();
-                return;
-            }
-        }
-        let changed = match self.store.as_mut() {
-            Some(s) => {
-                let h = s.hit_at(x, y);
-                let c = h != s.hover;
-                s.hover = h;
-                c
-            }
-            None => false,
-        };
-        if changed {
-            self.store_redraw();
+            s.motion(x, y);
         }
     }
 
@@ -333,94 +323,109 @@ impl Panel {
     }
 
     pub(super) fn store_press(&mut self, x: i32, y: i32, button: u8) {
-        match button {
-            1 => {
-                let hit = self.store.as_ref().and_then(|s| s.hit_at(x, y));
-                // Uninstall asks for a second click; any other click cancels it.
-                let mut was_confirm = None;
-                if let Some(s) = self.store.as_mut() {
-                    if !matches!(hit, Some(Hit::Uninstall(_))) {
-                        s.confirm = None;
-                    } else {
-                        was_confirm = s.confirm;
-                    }
-                }
-                match hit {
-                    Some(Hit::Tab(i)) => {
-                        if let Some(s) = self.store.as_mut() {
-                            s.select_tab(i);
-                        }
-                        self.store_redraw();
-                    }
-                    Some(Hit::Install(ei)) => self.store_run(ei, Mode::Install),
-                    Some(Hit::Uninstall(ei)) => {
-                        if was_confirm == Some(ei) {
-                            if let Some(s) = self.store.as_mut() {
-                                s.confirm = None;
-                            }
-                            self.store_run(ei, Mode::Uninstall);
-                        } else {
-                            if let Some(s) = self.store.as_mut() {
-                                s.confirm = Some(ei);
-                            }
-                            self.store_redraw();
-                        }
-                    }
-                    Some(Hit::ClearSearch) => {
-                        if let Some(s) = self.store.as_mut() {
-                            s.clear_query();
-                        }
-                        self.store_redraw();
-                    }
-                    Some(Hit::Open(ei)) => self.store_open_app(ei),
-                    Some(Hit::Update(ei)) => self.store_run(ei, Mode::Install),
-                    Some(Hit::UpdateAll) => self.store_update_all(),
-                    Some(Hit::TabsLeft) | Some(Hit::TabsRight) => {
-                        if let Some(s) = self.store.as_mut() {
-                            s.scroll_tabs(if hit == Some(Hit::TabsLeft) { -1 } else { 1 });
-                        }
-                        self.store_redraw();
-                    }
-                    Some(Hit::Thumb) => {
-                        if let Some(s) = self.store.as_mut() {
-                            s.grab_thumb(y);
-                        }
-                        self.store_redraw();
-                    }
-                    Some(Hit::Track(up)) => {
-                        if let Some(s) = self.store.as_mut() {
-                            let d = s.page();
-                            s.scroll_by(if up { -d } else { d });
-                        }
-                        self.store_redraw();
-                    }
-                    Some(Hit::Desktop(ei)) => {
-                        let path = self
-                            .store
-                            .as_ref()
-                            .and_then(|s| s.status.get(ei))
-                            .and_then(|s| s.desktop.clone());
-                        if let Some(p) = path {
-                            self.desk_add_shortcut(&p);
-                        }
-                    }
-                    None => self.store_redraw(),
-                }
+        if let Some(s) = self.store.as_mut() {
+            match button {
+                1 => s.press(x, y),
+                4 | 5 => s.wheel(x, y, if button == 4 { -1 } else { 1 }),
+                _ => {}
             }
-            4 | 5 => {
-                if let Some(s) = self.store.as_mut() {
-                    let dir = if button == 4 { -1 } else { 1 };
-                    if s.on_tabs(y) {
-                        s.scroll_tabs(dir);
-                    } else {
-                        let d = s.page();
-                        s.scroll_by(dir * d);
-                    }
-                }
-                self.store_redraw();
-            }
-            _ => {}
         }
+    }
+
+    /// A click: the button was pressed and released on the same spot.
+    fn store_click(&mut self, hit: Hit) {
+        // Uninstall asks for a second click; any other click cancels it.
+        let mut was_confirm = None;
+        if let Some(s) = self.store.as_mut() {
+            if !matches!(hit, Hit::Uninstall(_)) {
+                s.confirm = None;
+            } else {
+                was_confirm = s.confirm;
+            }
+        }
+        match hit {
+            Hit::Tab(i) => {
+                if let Some(s) = self.store.as_mut() {
+                    s.select_tab(i);
+                }
+            }
+            Hit::Install(ei) => {
+                self.store_started = Some((ei, std::time::Instant::now()));
+                self.store_run(ei, Mode::Install);
+            }
+            Hit::Cancel(ei) => {
+                // Cancel appears where Install was: a double tap must not cancel
+                let double = self
+                    .store_started
+                    .map_or(false, |(i, t)| i == ei && t.elapsed() < Duration::from_millis(700));
+                if let (false, Some(e)) = (double, ENTRIES.get(ei)) {
+                    installer::cancel(e.id);
+                }
+            }
+            Hit::Uninstall(ei) => {
+                if let Some(s) = self.store.as_mut() {
+                    s.confirm = if was_confirm == Some(ei) { None } else { Some(ei) };
+                }
+                if was_confirm == Some(ei) {
+                    self.store_run(ei, Mode::Uninstall);
+                }
+            }
+            Hit::ClearSearch => {
+                if let Some(s) = self.store.as_mut() {
+                    s.clear_query();
+                }
+            }
+            Hit::Open(ei) => self.store_open_app(ei),
+            Hit::Update(ei) => {
+                self.store_started = Some((ei, std::time::Instant::now()));
+                self.store_run(ei, Mode::Install);
+            }
+            Hit::UpdateAll => self.store_update_all(),
+            Hit::TabsLeft | Hit::TabsRight => {
+                if let Some(s) = self.store.as_mut() {
+                    s.scroll_tabs(if hit == Hit::TabsLeft { -1 } else { 1 });
+                }
+            }
+            Hit::Thumb | Hit::Track(_) => {}
+            Hit::Desktop(ei) => {
+                let path = self
+                    .store
+                    .as_ref()
+                    .and_then(|s| s.status.get(ei))
+                    .and_then(|s| s.desktop.clone());
+                if let Some(p) = path {
+                    self.desk_add_shortcut(&p);
+                }
+            }
+        }
+        self.store_redraw();
+    }
+
+    /// Draw what the pointer events of this batch changed.
+    pub(super) fn store_flush(&mut self) {
+        if self.store.as_mut().map_or(false, |s| std::mem::take(&mut s.dirty)) {
+            self.store_redraw();
+        }
+    }
+
+    /// Estimate the sizes away from the event loop: the package index is big.
+    fn store_load_sizes(&self) {
+        let (backend, sizes) = match self.store.as_ref() {
+            Some(s) => match s.backend {
+                Some(b) => (b, Arc::clone(&s.sizes)),
+                None => return,
+            },
+            None => return,
+        };
+        let notify = self.store_notifier();
+        std::thread::spawn(move || {
+            let ix = Index::load(&installer::rootfs(), backend);
+            let all = ENTRIES.iter().map(|e| ix.estimate(e, backend)).collect();
+            if let Ok(mut g) = sizes.lock() {
+                *g = all;
+            }
+            notify();
+        });
     }
 
     pub(super) fn store_key(&mut self, kc: u8, state: u16) {

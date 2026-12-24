@@ -3,10 +3,12 @@
 //! rootfs. `kyanite-desktop agent` runs inside the rootfs and starts programs
 //! on request, through a unix socket shared with the native side.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::OnceLock;
 use std::thread;
+use std::time::Duration;
 
 use crate::apps;
 
@@ -65,12 +67,21 @@ pub fn configured() -> bool {
 /// Ask the agent to run `argv` and wait for it (installs of the store).
 /// `None`: no agent configured or reachable (the caller runs it locally);
 /// otherwise the exit code of the program, as seen inside the rootfs.
-pub fn exec(argv: &[String], cwd: Option<&str>) -> Option<Result<(i32, String), String>> {
+pub fn exec(
+    argv: &[String],
+    cwd: Option<&str>,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<Result<(i32, String), String>> {
     let path = AGENT.get()?;
-    exec_at(path, argv, cwd)
+    exec_at(path, argv, cwd, cancelled)
 }
 
-fn exec_at(path: &str, argv: &[String], cwd: Option<&str>) -> Option<Result<(i32, String), String>> {
+fn exec_at(
+    path: &str,
+    argv: &[String],
+    cwd: Option<&str>,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<Result<(i32, String), String>> {
     let mut s = UnixStream::connect(path).ok()?;
     let mut line = String::from("EXEC\t");
     line.push_str(&to_guest(cwd.unwrap_or("")));
@@ -83,7 +94,22 @@ fn exec_at(path: &str, argv: &[String], cwd: Option<&str>) -> Option<Result<(i32
         return None;
     }
     let mut reply = String::new();
-    if BufReader::new(&s).read_line(&mut reply).is_err() || reply.is_empty() {
+    // closing our side of the socket tells the agent to stop the program
+    let _ = s.set_read_timeout(Some(Duration::from_millis(200)));
+    let mut reader = BufReader::new(&s);
+    let mut told = false;
+    let read = loop {
+        match reader.read_line(&mut reply) {
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => {
+                if !told && cancelled() {
+                    let _ = s.shutdown(Shutdown::Write);
+                    told = true;
+                }
+            }
+            r => break r,
+        }
+    };
+    if read.is_err() || reply.is_empty() {
         return Some(Err("the launch agent closed the connection".to_string()));
     }
     let mut p = reply.trim_end_matches('\n').split('\t');
@@ -130,7 +156,11 @@ pub fn serve(path: &str) -> Result<(), String> {
                 apps::spawn_local(&argv, cwd.as_deref());
             } else {
                 // run to completion, then report the exit code
-                let reply = match apps::run_wait(&argv, cwd.as_deref()) {
+                let _ = s.set_nonblocking(true);
+                let gone = || matches!((&s).read(&mut [0u8; 1]), Ok(0));
+                let result = apps::run_cancellable(&argv, cwd.as_deref(), &gone);
+                let _ = s.set_nonblocking(false);
+                let reply = match result {
                     Ok((code, tail)) => format!(
                         "EXIT\t{}\t{}\n",
                         code,

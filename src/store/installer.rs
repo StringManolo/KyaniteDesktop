@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -73,7 +74,7 @@ pub fn is_active(s: &State) -> bool {
 // ------------------------------------------------------------
 
 /// Host path of the rootfs when the desktop runs outside of it (see agent.rs).
-fn rootfs() -> String {
+pub fn rootfs() -> String {
     std::env::var("KYANITE_ROOTFS")
         .map(|r| r.trim_end_matches('/').to_string())
         .unwrap_or_default()
@@ -177,7 +178,10 @@ fn github_release(repo: &str, name: &str, suffix: &str, into: &str) -> Result<()
     }
     let file = format!("{}-{}-{}.tar.gz", name, tag, suffix);
     let tar = format!("{}/{}", cache, file);
-    curl(&format!("https://github.com/{}/releases/download/{}/{}", repo, tag, file), &tar)?;
+    if let Err(e) = curl(&format!("https://github.com/{}/releases/download/{}/{}", repo, tag, file), &tar) {
+        let _ = std::fs::remove_file(&tar);
+        return Err(e);
+    }
     exec(&strs(&["mkdir", "-p", &dir]), false)?;
     // the running program cannot be overwritten, but it can be unlinked
     let _ = std::fs::remove_file(Path::new(&dir).join(name));
@@ -232,6 +236,29 @@ fn expand_content(s: &str) -> String {
         .collect()
 }
 
+thread_local! {
+    /// The cancel switch of the job this thread is running.
+    static CANCEL: std::cell::RefCell<Option<Arc<AtomicBool>>> = Default::default();
+}
+
+/// Cancel switches of the running jobs.
+static SWITCHES: Mutex<Vec<(&str, Arc<AtomicBool>)>> = Mutex::new(Vec::new());
+
+pub const CANCELLED: &str = "Cancelled";
+
+fn cancelled() -> bool {
+    CANCEL.with(|c| c.borrow().as_ref().map_or(false, |f| f.load(Ordering::SeqCst)))
+}
+
+/// Stop the install of `id` (waiting or running).
+pub fn cancel(id: &str) {
+    if let Ok(g) = SWITCHES.lock() {
+        for (_, f) in g.iter().filter(|(i, _)| *i == id) {
+            f.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
 /// Run a program and wait for it. `root`: it needs root (sudo when we are not).
 pub fn exec(argv: &[String], root: bool) -> Result<(), String> {
     let mut argv = argv.to_vec();
@@ -242,10 +269,16 @@ pub fn exec(argv: &[String], root: bool) -> Result<(), String> {
         argv.splice(0..0, ["sudo".to_string(), "-n".to_string()]);
     }
     klog!("[Store] run: {}", argv.join(" "));
-    let r = match agent::exec(&argv, None) {
+    if cancelled() {
+        return Err(CANCELLED.to_string());
+    }
+    let r = match agent::exec(&argv, None, &cancelled) {
         Some(r) => r,
-        None => apps::run_wait(&argv, None),
+        None => apps::run_cancellable(&argv, None, &cancelled),
     };
+    if cancelled() {
+        return Err(CANCELLED.to_string());
+    }
     match r {
         Ok((0, _)) => Ok(()),
         Ok((code, tail)) => Err(format!(
@@ -299,6 +332,9 @@ where
                 n += 1;
                 note(true);
                 std::thread::sleep(delay);
+                if cancelled() {
+                    return Err(CANCELLED.to_string());
+                }
                 note(false);
             }
             Err(e) if is_busy(&e) => {
@@ -599,7 +635,7 @@ fn widevine(backend: Backend, note: &mut dyn FnMut(bool)) -> Result<(), String> 
 
 /// Packages GTK3 apps need at run time. kpkg installs them but runs no
 /// maintainer scripts, so the caches below are never generated.
-const GTK_PKGS: &[&str] = &[
+pub const GTK_PKGS: &[&str] = &[
     "librsvg2-common",         // SVG loader for gdk-pixbuf
     "libgdk-pixbuf2.0-bin",    // gdk-pixbuf-query-loaders
     "libgtk-3-bin",            // gtk-update-icon-cache
@@ -747,6 +783,9 @@ pub fn run_steps(
 ) -> Result<(), String> {
     let total = steps.len();
     for (i, step) in steps.iter().enumerate() {
+        if cancelled() {
+            return Err(CANCELLED.to_string());
+        }
         let label = step.label();
         progress(Progress::Step(i, total, label.clone()));
         let mut note = |waiting: bool| {
@@ -791,22 +830,38 @@ pub fn start(entry: &'static Entry, backend: Backend, mode: Mode, jobs: &Jobs, n
     }
     notify();
     let jobs = Arc::clone(jobs);
+    let switch = Arc::new(AtomicBool::new(false));
+    if let Ok(mut g) = SWITCHES.lock() {
+        g.retain(|(i, _)| *i != entry.id);
+        g.push((entry.id, Arc::clone(&switch)));
+    }
     std::thread::spawn(move || {
+        CANCEL.with(|c| *c.borrow_mut() = Some(Arc::clone(&switch)));
         let set = |st: State| {
             if let Ok(mut g) = jobs.lock() {
                 g.insert(entry.id, st);
             }
             notify();
         };
-        // wait for our turn
-        let _turn = match QUEUE.try_lock() {
-            Ok(g) => g,
-            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => {
-                set(State::Waiting("Waiting for other installs to finish".to_string()));
-                QUEUE.lock().unwrap_or_else(|e| e.into_inner())
+        // wait for our turn (and stay cancellable meanwhile)
+        let mut told = false;
+        let _turn = loop {
+            match QUEUE.try_lock() {
+                Ok(g) => break g,
+                Err(std::sync::TryLockError::Poisoned(p)) => break p.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {}
             }
+            if cancelled() {
+                return set(State::Done);
+            }
+            if !told {
+                set(State::Waiting("Waiting for other installs to finish".to_string()));
+                told = true;
+            }
+            std::thread::sleep(Duration::from_millis(150));
         };
+        // an app that was not there before is cleaned up if the install is cancelled
+        let fresh = mode == Mode::Install && desktop_file(entry).is_none();
         klog!(
             "[Store] {} {} with {}",
             if mode == Mode::Install { "installing" } else { "removing" },
@@ -833,6 +888,30 @@ pub fn start(entry: &'static Entry, backend: Backend, mode: Mode, jobs: &Jobs, n
                     let _ = std::fs::remove_file(marker(entry.id));
                 } else if entry.package.is_empty() && entry.version_hint != "latest" {
                     let _ = write_file(&marker(entry.id), entry.version_hint);
+                }
+                set(State::Done)
+            }
+            Err(_) if cancelled() => {
+                klog!("[Store] {} cancelled", entry.id);
+                CANCEL.with(|c| *c.borrow_mut() = None);
+                // remove half downloaded files
+                for step in entry.steps {
+                    if let Step::Download { dest, .. } = step {
+                        if dest.contains("/.cache/") {
+                            let _ = std::fs::remove_file(expand(dest));
+                        }
+                    }
+                }
+                if fresh {
+                    for step in entry.uninstall {
+                        if let Step::RemovePath(_) = step {
+                            let _ = run_step(backend, step, &mut |_| {});
+                        }
+                    }
+                }
+                // a stopped dpkg needs this before it works again
+                if backend == Backend::Apt {
+                    let _ = exec(&strs(&["dpkg", "--configure", "-a"]), true);
                 }
                 set(State::Done)
             }

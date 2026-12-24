@@ -304,6 +304,15 @@ pub fn tail_of(text: &str, lines: usize, max: usize) -> String {
 /// and the tail of what it printed. All its output is appended to the store
 /// log, never shown.
 pub fn run_wait(argv: &[String], cwd: Option<&str>) -> Result<(i32, String), String> {
+    run_cancellable(argv, cwd, &|| false)
+}
+
+/// `run_wait` that ends the program (and its children) once `cancelled` says so.
+pub fn run_cancellable(
+    argv: &[String],
+    cwd: Option<&str>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(i32, String), String> {
     use std::io::{Read, Seek, SeekFrom, Write};
     if argv.is_empty() {
         return Err("empty command".to_string());
@@ -333,9 +342,35 @@ pub fn run_wait(argv: &[String], cwd: Option<&str>) -> Result<(i32, String), Str
             cmd.stdout(Stdio::null()).stderr(Stdio::null());
         }
     }
-    let st = cmd
-        .status()
+    // own process group, so that cancelling reaches the children too
+    cmd.process_group(0);
+    let mut child = cmd
+        .spawn()
         .map_err(|e| format!("cannot run {}: {}", argv[0], e))?;
+    let group = -(child.id() as i32);
+    let mut asked: Option<std::time::Instant> = None;
+    let st = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {}
+            Err(e) => return Err(format!("cannot wait for {}: {}", argv[0], e)),
+        }
+        match asked {
+            None if cancelled() => {
+                unsafe { libc::kill(group, libc::SIGTERM) };
+                asked = Some(std::time::Instant::now());
+            }
+            Some(t) if t.elapsed().as_secs() >= 3 => {
+                unsafe { libc::kill(group, libc::SIGKILL) };
+            }
+            _ => {}
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    // the leader is gone: do not leave anything of the group running
+    if asked.is_some() {
+        unsafe { libc::kill(group, libc::SIGKILL) };
+    }
     let mut out = String::new();
     if let Ok(mut f) = std::fs::File::open(&path) {
         if f.seek(SeekFrom::Start(start)).is_ok() {
