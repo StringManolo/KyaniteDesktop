@@ -373,7 +373,13 @@ pub static ENTRIES: &[Entry] = &[
             Step::Update,
             Step::Install(&["chromium", "tor"]),
             Step::GtkFixup,
-            Step::RunRoot(&["sh", "-c", include_str!("../../assets/kyanite-home.sh")]),
+            // The agent turns newlines into spaces, so run the script from a file.
+            Step::Write {
+                path: "~/.cache/kyanite-home.sh",
+                content: include_str!("../../assets/kyanite-home.sh"),
+                only_root: false,
+            },
+            Step::RunRoot(&["sh", "-c", "sh ~/.cache/kyanite-home.sh"]),
             Step::Write {
                 path: "~/.local/share/applications/chromium.desktop",
                 content: CHROMIUM_DESKTOP,
