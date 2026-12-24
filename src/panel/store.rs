@@ -25,6 +25,12 @@ use crate::xfmt;
 /// Milliseconds per animation frame of the spinner.
 const FRAME_MS: u64 = 80;
 
+/// Events of the store window. Clicks and drags end on the release, so whoever
+/// selects events on this window again (the taskbar does) must use this mask.
+pub(super) fn store_event_mask() -> EventMask {
+    super::files::files_event_mask() | EventMask::BUTTON_RELEASE
+}
+
 impl Panel {
     pub(super) fn is_store(&self, win: u32) -> bool {
         self.store.as_ref().map_or(false, |s| s.win == win)
@@ -74,7 +80,7 @@ impl Panel {
         let h = ((520.0 * self.scale).round() as i32).min(max_h).max(160);
         let aux = CreateWindowAux::new()
             .background_pixel(self.theme.menu_bg)
-            .event_mask(super::files::files_event_mask() | EventMask::BUTTON_RELEASE);
+            .event_mask(store_event_mask());
         let _ = self.conn.create_window(
             0,
             win,
@@ -302,9 +308,9 @@ impl Panel {
         self.store_redraw();
     }
 
-    pub(super) fn store_motion(&mut self, x: i32, y: i32) {
+    pub(super) fn store_motion(&mut self, x: i32, y: i32, held: bool) {
         if let Some(s) = self.store.as_mut() {
-            s.motion(x, y);
+            s.motion(x, y, held);
         }
     }
 

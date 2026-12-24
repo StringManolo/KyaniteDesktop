@@ -312,7 +312,12 @@ impl Store {
         self.dirty = true;
     }
 
-    pub fn motion(&mut self, x: i32, y: i32) {
+    /// `held`: the left button is down. A drag never outlives it, even if the
+    /// release event got lost.
+    pub fn motion(&mut self, x: i32, y: i32, held: bool) {
+        if !held && self.drag.take().is_some() {
+            self.dirty = true;
+        }
         if self.drag.is_some() {
             self.drag_to(y);
             self.dirty = true;
@@ -846,6 +851,17 @@ mod tests {
         assert_eq!(s.scroll, s.max_scroll());
         s.drag_to(-10_000);
         assert_eq!(s.scroll, 0);
+    }
+
+    #[test]
+    fn a_lost_release_does_not_leave_the_list_dragging() {
+        let mut s = Store::new(1, 2, 1.0, 780, 348, true);
+        let mut t = Text::new(FONT, 13.0).unwrap();
+        s.render(&Theme::kyanite(), &mut t, &HashMap::new());
+        let (r, _) = *s.hits.iter().find(|(_, h)| *h == Hit::Thumb).expect("a handle");
+        s.press(r.0 + 2, r.1 + 2);
+        s.motion(400, 200, false);
+        assert_eq!((s.scroll, s.drag), (0, None));
     }
 
     #[test]

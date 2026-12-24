@@ -635,9 +635,11 @@ impl Panel {
         for &id in &ids {
             if self.watched.insert(id) {
                 let mut mask = EventMask::PROPERTY_CHANGE;
-                if self.is_files(id) || self.is_store(id) {
-                    // our own windows: keep the events they need
+                // our own windows: keep the events they need
+                if self.is_files(id) {
                     mask = mask | files::files_event_mask();
+                } else if self.is_store(id) {
+                    mask = mask | store::store_event_mask();
                 }
                 let _ = self
                     .conn
@@ -786,7 +788,8 @@ impl Panel {
                 if self.is_files(e.event) {
                     self.files_motion(e.event_x as i32, e.event_y as i32);
                 } else if self.is_store(e.event) {
-                    self.store_motion(e.event_x as i32, e.event_y as i32);
+                    let held = u16::from(e.state) & u16::from(KeyButMask::BUTTON1) != 0;
+                    self.store_motion(e.event_x as i32, e.event_y as i32, held);
                 } else if self.is_desk(e.event) {
                     self.desk_motion(e.event_x as i32, e.event_y as i32);
                 } else if !self.menu_motion(e.event, e.event_y as i32) {
