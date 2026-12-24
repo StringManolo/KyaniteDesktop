@@ -375,6 +375,11 @@ pub static ENTRIES: &[Entry] = &[
             Step::GtkFixup,
             Step::RunRoot(&["sh", "-c", include_str!("../../assets/kyanite-home.sh")]),
             Step::Write {
+                path: "~/.local/share/applications/chromium.desktop",
+                content: CHROMIUM_DESKTOP,
+                only_root: true,
+            },
+            Step::Write {
                 path: "~/.local/share/applications/kyanite-chat.desktop",
                 content: KYANITE_CHAT_DESKTOP,
                 only_root: true,
