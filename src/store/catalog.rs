@@ -145,6 +145,7 @@ const CHROME_DEB: &str = "https://dl.google.com/linux/direct/google-chrome-stabl
 // A launcher in
 // ~/.local/share/applications replaces the one of the package (same file
 // name) and is only written when running as root.
+const KYANITE_CHAT_DESKTOP: &str = "[Desktop Entry]\nType=Application\nName=Kyanite Chat\nExec=kyanite-chat\nTerminal=false\nIcon=chromium\nCategories=Network;\n";
 const CHROMIUM_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Chromium\nComment=Web browser\nExec=chromium --no-sandbox --disable-gpu %U\nTerminal=false\nIcon=chromium\nCategories=Network;WebBrowser;\nMimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;\n";
 const CHROME_DESKTOP: &str = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Google Chrome\nComment=Web browser\nExec=/usr/bin/google-chrome-stable --no-sandbox --disable-gpu %U\nTerminal=false\nIcon=google-chrome\nCategories=Network;WebBrowser;\nMimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;\n";
 // Firefox in proot: the tabs crash (SIGSEGV) unless the content sandbox is
@@ -356,6 +357,30 @@ pub static ENTRIES: &[Entry] = &[
             },
         ],
         uninstall: &[Step::Remove(&["chromium"]), Step::RemovePath("~/.local/share/applications/chromium.desktop")],
+    },
+    Entry {
+        id: "kyanite-chat",
+        icon: include_bytes!("../../assets/store/chromium.png"),
+        name: "Kyanite Chat",
+        summary: "Peer-to-peer encrypted chat.",
+        category: "Internet",
+        desktop: "kyanite-chat.desktop",
+        package: "chromium",
+        version_hint: "",
+        backends: BOTH,
+        arches: &[],
+        steps: &[
+            Step::Update,
+            Step::Install(&["chromium", "tor"]),
+            Step::GtkFixup,
+            Step::RunRoot(&["sh", "-c", include_str!("../../assets/kyanite-home.sh")]),
+            Step::Write {
+                path: "~/.local/share/applications/kyanite-chat.desktop",
+                content: KYANITE_CHAT_DESKTOP,
+                only_root: true,
+            },
+        ],
+        uninstall: &[Step::RemovePath("~/.local/share/applications/kyanite-chat.desktop")],
     },
     Entry {
         id: "chrome",
