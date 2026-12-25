@@ -19,7 +19,7 @@ li a:hover,li a:focus-visible{background:var(--bg)}b{min-width:150px}span,p{colo
 <main><h1>Welcome to Kyanite</h1><p>Your apps and guides, one click away.</p>
 <form action="https://duckduckgo.com/"><input name="q" aria-label="Search the web" placeholder="Search the web"></form>
 <h2>Apps</h2><ul>
-<li><a href="https://stringmanolo.github.io/KyaniteChat/"><b>Kyanite Chat</b><span>Peer-to-peer chat. Currently the original P2P Chat.</span></a></li></ul>
+<li><a href="https://stringmanolo.github.io/KyaniteChat/"><b>Kyanite Chat</b><span>Peer-to-peer encrypted chat.</span></a></li></ul>
 <h2>Documentation</h2><ul>
 <li><a href="https://github.com/stringmanolo/kyanitedesktop#readme"><b>Desktop guide</b><span>Commands and components</span></a></li>
 <li><a href="https://github.com/stringmanolo/kyanitedesktop/blob/HEAD/docs/ANDROID.md"><b>Android</b><span>Running Kyanite on Android</span></a></li>
