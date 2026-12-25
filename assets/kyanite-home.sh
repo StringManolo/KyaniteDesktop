@@ -35,8 +35,23 @@ if [ -e $P ]; then echo "Kept existing $P"; else
 echo "{\"policies\":{\"Homepage\":{\"URL\":\"$URL\",\"StartPage\":\"homepage\"}}}" > $P; fi
 cat > /usr/local/bin/kyanite-chat <<'L'
 #!/bin/sh
-# Own profile, so the proxy flags apply even if Chromium is already open.
+# kyanite-chat [--background on|off]
+P="$HOME/.config/kyanite-chat"; F="$P/background"; mkdir -p -m 700 "$P"; chmod 700 "$P"
+BG="$P.headless.pid"
+stop_bg(){ grep -q headless "/proc/$(cat "$BG" 2>/dev/null)/cmdline" 2>/dev/null && kill "$(cat "$BG")" 2>/dev/null && sleep 2; rm -f "$BG"; }
+case "$1 $2" in
+  "--background on") touch "$F"; echo "Background on: applies when you close the chat"; exit;;
+  "--background off") rm -f "$F"; stop_bg; echo "Background off"; exit;;
+esac
+stop_bg
 tor --RunAsDaemon 1 >/dev/null 2>&1
-exec chromium --no-sandbox --disable-gpu --user-data-dir="$HOME/.config/kyanite-chat" --proxy-server=socks5://127.0.0.1:9050 --force-webrtc-ip-handling-policy=disable_non_proxied_udp --app=https://stringmanolo.github.io/KyaniteChat/
+run(){ chromium --no-sandbox --disable-gpu --user-data-dir="$P" --proxy-server=socks5://127.0.0.1:9050 --force-webrtc-ip-handling-policy=disable_non_proxied_udp "$@"; }
+URL=https://stringmanolo.github.io/KyaniteChat/
+run --app=$URL
+# A lock means another window is still open.
+if [ -f "$F" ] && [ ! -L "$P/SingletonLock" ]; then
+  run --headless=new $URL >/dev/null 2>&1 &
+  echo $! > "$BG"
+fi
 L
 chmod 755 /usr/local/bin/kyanite-chat
