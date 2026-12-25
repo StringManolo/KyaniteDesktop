@@ -360,7 +360,7 @@ pub static ENTRIES: &[Entry] = &[
     },
     Entry {
         id: "kyanite-chat",
-        icon: include_bytes!("../../assets/store/chromium.png"),
+        icon: include_bytes!("../../assets/store/kyanite-chat.png"),
         name: "Kyanite Chat",
         summary: "Peer-to-peer encrypted chat.",
         category: "Internet",

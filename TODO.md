@@ -31,3 +31,7 @@
 
 termux-x11 :1 -ac &
 socat TCP-LISTEN:6001,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:"$TMPDIR/.X11-unix/X1"
+
+
+#### Visuals
+- Swap default mouse. Allow transparency on xterm, set wallpaper, window name, background default color, etc
