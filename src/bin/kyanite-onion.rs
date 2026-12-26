@@ -6,7 +6,7 @@
 //! kyanite-onion --app DIR [--data DIR] [--port N] [--peer-port N] [--socks ADDR --onion NAME]
 //! (--socks/--onion use an existing proxy and address; meant for tests.)
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -15,8 +15,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-const MAX_BODY: usize = 128 * 1024;
-const MAX_QUEUE: usize = 256;
+const MAX_BODY: usize = 1024 * 1024;
+const MAX_QUEUE: usize = 32;
 const MAX_CONNS: usize = 64;
 
 struct State {
@@ -28,6 +28,8 @@ struct State {
     port: u16,
     inbox: Mutex<VecDeque<(String, Vec<u8>)>>,
     ready: Condvar,
+    /// Idle connections to peers: a new one through Tor costs a round trip or more.
+    pool: Mutex<HashMap<String, TcpStream>>,
 }
 
 impl State {
@@ -135,13 +137,16 @@ fn socks_connect(proxy: &str, host: &str) -> io::Result<TcpStream> {
     Ok(s)
 }
 
-fn send(st: &State, to: &str, body: &[u8]) -> io::Result<()> {
-    let me = st.address().ok_or(io::ErrorKind::NotConnected)?;
-    let mut s = socks_connect(&st.socks, to)?;
+/// One delivery on an open connection; the whole response is consumed.
+fn deliver(mut s: &TcpStream, me: &str, to: &str, body: &[u8]) -> io::Result<()> {
     write!(s, "POST /msg?from={me} HTTP/1.1\r\nHost: {to}\r\nContent-Length: {}\r\n\r\n", body.len())?;
     s.write_all(body)?;
-    let mut status = String::new();
-    BufReader::new(s).read_line(&mut status)?;
+    let mut r = BufReader::new(s);
+    let (mut status, mut line) = (String::new(), String::new());
+    r.read_line(&mut status)?;
+    while r.read_line(&mut line)? > 0 && !line.trim().is_empty() {
+        line.clear();
+    }
     if status.contains(" 204") {
         Ok(())
     } else {
@@ -149,21 +154,41 @@ fn send(st: &State, to: &str, body: &[u8]) -> io::Result<()> {
     }
 }
 
+fn send(st: &State, to: &str, body: &[u8]) -> io::Result<()> {
+    let me = st.address().ok_or(io::ErrorKind::NotConnected)?;
+    let idle = st.pool.lock().unwrap().remove(to);
+    // A kept connection may have died meanwhile: then open a new one.
+    let s = match idle.filter(|s| deliver(s, &me, to, body).is_ok()) {
+        Some(s) => s,
+        None => {
+            let s = socks_connect(&st.socks, to)?;
+            deliver(&s, &me, to, body)?;
+            s
+        }
+    };
+    st.pool.lock().unwrap().insert(to.to_string(), s);
+    Ok(())
+}
+
 /// The side reachable through the onion service: it can only deliver messages.
+/// The connection stays open for more until it is idle for a minute.
 fn peer(st: &State, s: &TcpStream) -> io::Result<()> {
-    let req = read_request(s)?;
-    let from = req.query.strip_prefix("from=").unwrap_or("");
-    if req.method != "POST" || req.path != "/msg" || !is_onion(from) {
-        return empty(s, "404 Not Found");
+    loop {
+        let req = read_request(s)?;
+        let from = req.query.strip_prefix("from=").unwrap_or("");
+        if req.method != "POST" || req.path != "/msg" || !is_onion(from) {
+            return empty(s, "404 Not Found");
+        }
+        let mut q = st.inbox.lock().unwrap();
+        if q.len() >= MAX_QUEUE {
+            return empty(s, "503 Busy");
+        }
+        q.push_back((from.to_string(), req.body));
+        st.ready.notify_one();
+        drop(q);
+        let mut w = s;
+        w.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")?;
     }
-    let mut q = st.inbox.lock().unwrap();
-    if q.len() >= MAX_QUEUE {
-        return empty(s, "503 Busy");
-    }
-    q.push_back((from.to_string(), req.body));
-    st.ready.notify_one();
-    drop(q);
-    empty(s, "204 No Content")
 }
 
 fn local(st: &State, s: &TcpStream) -> io::Result<()> {
@@ -289,7 +314,7 @@ fn run() -> io::Result<()> {
 
     let st = Arc::new(State {
         app, hs, onion: opt("--onion"), socks, token, port,
-        inbox: Mutex::new(VecDeque::new()), ready: Condvar::new(),
+        inbox: Mutex::new(VecDeque::new()), ready: Condvar::new(), pool: Mutex::new(HashMap::new()),
     });
     println!("http://127.0.0.1:{port}/#onion={}", st.token);
     let for_peers = st.clone();
