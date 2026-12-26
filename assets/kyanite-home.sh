@@ -33,25 +33,56 @@ J
 P=/etc/firefox-esr/policies/policies.json
 if [ -e $P ]; then echo "Kept existing $P"; else
 echo "{\"policies\":{\"Homepage\":{\"URL\":\"$URL\",\"StartPage\":\"homepage\"}}}" > $P; fi
+# Onion chat: the chat's own files plus kyanite-onion, both downloaded here. Without them
+# (no network, other CPU) kyanite-chat still opens the web version.
+case "$(uname -m)" in
+  aarch64|arm64) A=aarch64;; arm*) A=armv7;; x86_64) A=x86_64;; *) A=none;;
+esac
+T=$(mktemp -d); APP=/usr/local/share/kyanite-chat
+if curl -fsSL -o "$T/onion" "https://github.com/StringManolo/KyaniteDesktop/releases/download/store-onion/kyanite-onion-$A" &&
+   curl -fsSL -o "$T/app.tar.gz" https://github.com/StringManolo/KyaniteChat/archive/refs/heads/main.tar.gz &&
+   mkdir "$T/app" && tar -xzf "$T/app.tar.gz" -C "$T/app" --strip-components=1; then
+  cp "$T/onion" /usr/local/bin/kyanite-onion && chmod 755 /usr/local/bin/kyanite-onion
+  rm -rf "$APP" && mkdir -p /usr/local/share && cp -r "$T/app" "$APP" && chmod -R a+rX "$APP"
+else
+  echo "Onion chat not installed (download failed): Kyanite Chat will use the web version"
+fi
+rm -rf "$T"
 cat > /usr/local/bin/kyanite-chat <<'L'
 #!/bin/sh
 # kyanite-chat [--background on|off]
 P="$HOME/.config/kyanite-chat"; F="$P/background"; mkdir -p -m 700 "$P"; chmod 700 "$P"
 BG="$P.headless.pid"
+stop_onion(){ grep -q kyanite-onion "/proc/$(cat "$P.onion.pid" 2>/dev/null)/cmdline" 2>/dev/null && kill "$(cat "$P.onion.pid")" 2>/dev/null; rm -f "$P.onion.pid" "$P.onion.url"; }
 stop_bg(){ grep -q headless "/proc/$(cat "$BG" 2>/dev/null)/cmdline" 2>/dev/null && kill "$(cat "$BG")" 2>/dev/null && sleep 2; rm -f "$BG"; }
 case "$1 $2" in
   "--background on") touch "$F"; echo "Background on: applies when you close the chat"; exit;;
-  "--background off") rm -f "$F"; stop_bg; echo "Background off"; exit;;
+  "--background off") rm -f "$F"; stop_bg; stop_onion; echo "Background off"; exit;;
 esac
 stop_bg
 tor --RunAsDaemon 1 >/dev/null 2>&1
 run(){ chromium --no-sandbox --disable-gpu --user-data-dir="$P" --proxy-server=socks5://127.0.0.1:9050 --force-webrtc-ip-handling-policy=disable_non_proxied_udp "$@"; }
 URL=https://stringmanolo.github.io/KyaniteChat/
+# Served from this phone by kyanite-onion when installed: Max Security rooms then use no TURN.
+APP=/usr/local/share/kyanite-chat
+if command -v kyanite-onion >/dev/null && [ -f "$APP/index.html" ]; then
+  if ! grep -q kyanite-onion "/proc/$(cat "$P.onion.pid" 2>/dev/null)/cmdline" 2>/dev/null; then
+    rm -f "$P.onion.url"
+    (umask 077; kyanite-onion --app "$APP" --data "$P.onion" >"$P.onion.url" 2>"$P.onion.log" & echo $! >"$P.onion.pid")
+    for i in 1 2 3 4 5; do [ -s "$P.onion.url" ] && break; sleep 1; done
+  fi
+  ONION=$(head -n1 "$P.onion.url" 2>/dev/null)
+  [ -n "$ONION" ] && URL=$ONION
+fi
 run --app=$URL
 # A lock means another window is still open.
-if [ -f "$F" ] && [ ! -L "$P/SingletonLock" ]; then
-  run --headless=new $URL >/dev/null 2>&1 &
-  echo $! > "$BG"
+if [ ! -L "$P/SingletonLock" ]; then
+  if [ -f "$F" ]; then
+    run --headless=new $URL >/dev/null 2>&1 &
+    echo $! > "$BG"
+  else
+    stop_onion
+  fi
 fi
 L
 chmod 755 /usr/local/bin/kyanite-chat
