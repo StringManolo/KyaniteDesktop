@@ -77,7 +77,9 @@ impl Panel {
         let max_w = self.sw as i32;
         let max_h = self.sh as i32 - 2 * self.bar_h as i32;
         let w = ((780.0 * self.scale).round() as i32).min(max_w).max(200);
-        let h = ((520.0 * self.scale).round() as i32).min(max_h).max(160);
+        // upright (portrait) screens: all the height there is
+        let want_h = if max_w < max_h { max_h } else { (520.0 * self.scale).round() as i32 };
+        let h = want_h.min(max_h).max(160);
         let aux = CreateWindowAux::new()
             .background_pixel(self.theme.menu_bg)
             .event_mask(store_event_mask());
@@ -274,6 +276,19 @@ impl Panel {
         self.store_redraw();
     }
 
+    /// The screen changed (the phone was turned): the window must still fit in it.
+    pub(super) fn store_screen_resized(&mut self) {
+        let Some(win) = self.store.as_ref().map(|s| s.win) else { return };
+        let max_w = self.sw as i32;
+        let max_h = self.sh as i32 - 2 * self.bar_h as i32;
+        let w = ((780.0 * self.scale).round() as i32).min(max_w).max(200);
+        let want_h = if max_w < max_h { max_h } else { (520.0 * self.scale).round() as i32 };
+        let h = want_h.min(max_h).max(160);
+        let aux = ConfigureWindowAux::new().x(0).y(self.bar_h as i32).width(w as u32).height(h as u32);
+        let _ = self.conn.configure_window(win, &aux);
+        let _ = self.conn.flush();
+    }
+
     /// Window got the focus: apps may have been installed from a terminal.
     pub(super) fn store_focus(&mut self) {
         if let Some(s) = self.store.as_mut() {
@@ -362,6 +377,10 @@ impl Panel {
             if hit != Hit::UpdateDesktop {
                 s.confirm_desktop = false;
             }
+            // the other actions stay open only while they are being used
+            if !matches!(hit, Hit::Uninstall(_) | Hit::More(_) | Hit::Thumb | Hit::Track(_)) {
+                s.more = None;
+            }
             if !matches!(hit, Hit::Uninstall(_)) {
                 s.confirm = None;
             } else {
@@ -393,6 +412,11 @@ impl Panel {
                 }
                 if was_confirm == Some(ei) {
                     self.store_run(ei, Mode::Uninstall);
+                }
+            }
+            Hit::More(ei) => {
+                if let Some(s) = self.store.as_mut() {
+                    s.more = if s.more == Some(ei) { None } else { Some(ei) };
                 }
             }
             Hit::ClearSearch => {

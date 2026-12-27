@@ -25,6 +25,36 @@ const UPDATE_READY: &str = "~/.cache/kyanite-desktop/update-ready";
 /// Exit status that asks KyaniteAndroid to restart the desktop with it.
 pub const RESTART_FOR_UPDATE: i32 = 42;
 
+// The Store has its own colours, whatever the desktop theme.
+const BG: u32 = 0x17181B;
+const CARD: u32 = 0x202227;
+const FIELD: u32 = 0x2B2E35;
+const FG: u32 = 0xF1F2F4;
+const DIM: u32 = 0x989DA8;
+const BLUE: u32 = 0x2F7CF6;
+const LINK: u32 = 0x77AEFF;
+const ERROR: u32 = 0xF08273;
+
+/// How a pill button looks.
+#[derive(Clone, Copy)]
+enum Look {
+    /// The one thing to do now (update, confirm).
+    Strong,
+    /// Install.
+    Get,
+    Plain,
+}
+
+/// One horizontal strip of the list, top to bottom.
+enum Block {
+    /// A newer desktop is ready.
+    Notice,
+    /// Section title; the first one carries "Update all".
+    Header(String, bool),
+    /// The apps side by side.
+    Apps(Vec<usize>),
+}
+
 /// What a click on a button does. `usize` is an index into `ENTRIES`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Hit {
@@ -33,6 +63,8 @@ pub enum Hit {
     Uninstall(usize),
     Open(usize),
     Desktop(usize),
+    /// Show or hide the other actions of an installed app.
+    More(usize),
     ClearSearch,
     Update(usize),
     Cancel(usize),
@@ -102,6 +134,10 @@ pub struct Store {
     hits: Vec<(Rect, Hit)>,
     tb_h: i32,
     sb_h: i32,
+    /// Columns of the list: 1 in a narrow (portrait) window, else 2.
+    cols: usize,
+    /// Installed app whose other actions are open.
+    pub more: Option<usize>,
     row_h: i32,
     pad: i32,
     icon_px: i32,
@@ -173,12 +209,29 @@ impl Store {
             hits: Vec::new(),
             tb_h: ((34.0 * scale).round() as i32).max(22),
             sb_h: ((36.0 * scale).round() as i32).max(24),
-            row_h: ((68.0 * scale).round() as i32).max(40),
+            cols: 2,
+            more: None,
+            row_h: ((74.0 * scale).round() as i32).max(52),
             pad: ((10.0 * scale).round() as i32).max(4),
             icon_px: ((44.0 * scale).round() as i32).max(24),
         };
         s.rescan();
+        s.layout();
         s
+    }
+
+    /// Like a responsive web page: the width decides between the two layouts.
+    fn layout(&mut self) {
+        let narrow = self.narrow();
+        let px = |v: f32| (v * self.scale).round() as i32;
+        // chips and the search box; taller on upright touch screens
+        self.tb_h = px(if narrow { 46.0 } else { 42.0 }).max(22);
+        self.sb_h = px(if narrow { 54.0 } else { 50.0 }).max(30);
+        self.cols = if narrow { 1 } else { 2 };
+    }
+
+    fn narrow(&self) -> bool {
+        self.w < (640.0 * self.scale).round() as i32
     }
 
     pub fn resize(&mut self, w: i32, h: i32) {
@@ -187,6 +240,7 @@ impl Store {
         self.cv = Canvas::new(self.w as usize, self.h as usize);
         self.drag = None;
         self.reveal_tab = true;
+        self.layout();
         self.clamp_scroll();
     }
 
@@ -265,6 +319,7 @@ impl Store {
     fn query_changed(&mut self) {
         self.scroll = 0;
         self.confirm = None;
+        self.more = None;
         self.hover = None;
     }
 
@@ -276,8 +331,46 @@ impl Store {
         }
     }
 
+    fn px(&self, v: f32) -> i32 {
+        (v * self.scale).round() as i32
+    }
+
+    /// What the list shows, with the height of each strip.
+    fn blocks(&self) -> Vec<(Block, i32)> {
+        let vis = self.visible();
+        let mut out = Vec::new();
+        if self.desktop_update {
+            out.push((Block::Notice, self.px(66.0)));
+        }
+        if self.backend.is_none() {
+            out.push((Block::Header("No package manager found (needs apt or kpkg)".into(), false), self.px(40.0)));
+        }
+        let sections = if !self.query.is_empty() {
+            vec![("Results".to_string(), vis)]
+        } else if self.cat != 0 {
+            vec![(CATEGORIES[self.cat].to_string(), vis)]
+        } else {
+            let (have, rest): (Vec<usize>, Vec<usize>) =
+                vis.into_iter().partition(|&i| self.status[i].desktop.is_some());
+            vec![("Installed".to_string(), have), ("Available".to_string(), rest)]
+        };
+        let mut first = true;
+        for (title, apps) in sections {
+            if apps.is_empty() {
+                continue;
+            }
+            out.push((Block::Header(title, first && self.backend.is_some()), self.px(40.0)));
+            first = false;
+            for row in apps.chunks(self.cols) {
+                let open = self.more.map_or(false, |m| row.contains(&m));
+                out.push((Block::Apps(row.to_vec()), self.row_h + if open { self.px(46.0) } else { 0 }));
+            }
+        }
+        out
+    }
+
     fn max_scroll(&self) -> i32 {
-        let content = self.top_off() + self.visible().len() as i32 * self.row_h;
+        let content: i32 = self.blocks().iter().map(|b| b.1).sum::<i32>() + self.pad;
         (content - (self.h - self.head())).max(0)
     }
 
@@ -295,7 +388,8 @@ impl Store {
     }
 
     fn scrollbar_w(&self) -> i32 {
-        ((18.0 * self.scale).round() as i32).max(16)
+        let w = if self.narrow() { 24.0 } else { 16.0 };
+        ((w * self.scale).round() as i32).max(16)
     }
 
     /// Move the list so that the handle follows the pointer.
@@ -368,7 +462,7 @@ impl Store {
 
     /// Is this height on the row of the category tabs?
     pub fn on_tabs(&self, y: i32) -> bool {
-        y < self.tb_h
+        y >= self.sb_h && y < self.head()
     }
 
     pub fn scroll_tabs(&mut self, dir: i32) {
@@ -395,6 +489,7 @@ impl Store {
             self.scroll = 0;
             self.query.clear();
             self.confirm = None;
+            self.more = None;
         }
     }
 
@@ -410,78 +505,80 @@ impl Store {
                     && (!in_head
                         || matches!(
                             h,
-                            Hit::Tab(_) | Hit::ClearSearch | Hit::UpdateAll | Hit::UpdateDesktop | Hit::TabsLeft | Hit::TabsRight
+                            Hit::Tab(_) | Hit::ClearSearch | Hit::TabsLeft | Hit::TabsRight
                         ))
             })
             .map(|(_, h)| *h)
     }
 
-    fn button(
-        &mut self,
-        th: &Theme,
-        text: &mut Text,
-        right: i32,
-        y: i32,
-        label: &str,
-        hit: Hit,
-        primary: bool,
-    ) -> i32 {
-        let bh = (28.0 * self.scale).round() as i32;
-        let bw = text.measure(label) + 3 * self.pad;
-        let x = right - bw;
-        let hov = self.hover == Some(hit);
-        if primary {
-            let (a, b) = (th.menu_hi_a, th.menu_hi_b);
-            let (a, b) = if hov {
-                (mix(a, 0xFFFFFF, 0.18), mix(b, 0xFFFFFF, 0.18))
-            } else {
-                (a, b)
-            };
-            self.cv.vgrad(x, y, bw, bh, a, b);
-            self.cv.border(x, y, bw, bh, mix(th.menu_hi_b, 0x000000, 0.35));
-        } else {
-            let t = if hov { 0.16 } else { 0.07 };
-            self.cv.vgrad(
-                x,
-                y,
-                bw,
-                bh,
-                mix(th.menu_bg, 0xFFFFFF, t + 0.03),
-                mix(th.menu_bg, 0xFFFFFF, t),
-            );
-            self.cv.border(x, y, bw, bh, mix(th.menu_bg, th.menu_fg, 0.35));
-        }
-        let fg = if primary { th.menu_hi_fg } else { th.menu_fg };
-        let base = text.baseline(y, bh);
-        let lw = text.measure(label);
-        text.draw(&mut self.cv, x + (bw - lw) / 2, base, label, fg);
-        self.hits.push(((x, y, bw, bh), hit));
-        x - self.pad
+    /// A rounded button.
+    fn pill(&mut self, text: &mut Text, r: Rect, label: &str, hit: Hit, look: Look) {
+        let (x, y, w, h) = r;
+        let (fill, fg) = match look {
+            Look::Strong => (BLUE, 0xFFFFFF),
+            Look::Get => (FIELD, LINK),
+            Look::Plain => (FIELD, FG),
+        };
+        let fill = if self.hover == Some(hit) { mix(fill, 0xFFFFFF, 0.12) } else { fill };
+        self.cv.round(x, y, w, h, h / 2, fill);
+        let s = text.fit(label, w - 8);
+        let lx = x + (w - text.measure(&s)) / 2;
+        let base = text.baseline(y, h);
+        text.draw(&mut self.cv, lx, base, &s, fg);
+        self.hits.push((r, hit));
     }
 
     pub fn render(&mut self, th: &Theme, text: &mut Text, jobs: &HashMap<&'static str, State>) {
+        let _ = th; // the Store keeps its own colours
+        self.layout();
+        self.clamp_scroll();
         let (w, h) = (self.w, self.h);
         let pad = self.pad;
-        let dim = mix(th.menu_fg, th.menu_bg, 0.45);
         self.hits.clear();
-        self.cv.rect(0, 0, w, h, th.menu_bg);
+        self.cv.rect(0, 0, w, h, BG);
 
         // ---- list ----
-        let vis = self.visible();
-        let mut y = self.head() + self.top_off() - self.scroll;
-        if self.backend.is_none() {
-            let msg = "No package manager found (needs apt or kpkg): apps cannot be installed here.";
-            let s = text.fit(msg, w - 2 * pad);
-            let base = text.baseline(self.head() + pad, self.row_h / 3);
-            text.draw(&mut self.cv, pad, base, &s, 0xE0894A);
-        }
-        for &ei in &vis {
-            if y + self.row_h > self.head() && y < h {
-                self.draw_row(th, text, ei, y, dim, jobs.get(ENTRIES[ei].id));
+        let max = self.max_scroll();
+        let right = w - if max > 0 { self.scrollbar_w() } else { pad };
+        let inner = right - pad;
+        let gap = self.px(8.0);
+        let mut y = self.head() - self.scroll;
+        for (block, bh) in self.blocks() {
+            if y + bh > self.head() && y < h {
+                match block {
+                    Block::Notice => self.draw_notice(text, (pad, y, inner, bh - gap)),
+                    Block::Header(title, all) => {
+                        let ph = self.px(28.0);
+                        let mut room = inner;
+                        if all {
+                            let label = match jobs.get(installer::SYSTEM_UPDATE) {
+                                Some(State::Running { label, .. }) => label.clone(),
+                                Some(State::Waiting(_)) => "Waiting...".to_string(),
+                                Some(State::Failed(_)) => "Failed, retry".to_string(),
+                                _ => "Update all".to_string(),
+                            };
+                            let bw = (text.measure(&label) + 3 * pad).min(inner * 2 / 3);
+                            self.pill(text, (right - bw, y + bh - ph - gap / 2, bw, ph), &label, Hit::UpdateAll, Look::Get);
+                            room -= bw + pad;
+                        }
+                        let t = text.fit(&title, room);
+                        let base = text.baseline(y + bh - ph - gap / 2, ph);
+                        text.draw(&mut self.cv, pad + pad / 2, base, &t, DIM);
+                    }
+                    Block::Apps(apps) => {
+                        let cols = self.cols as i32;
+                        let cw = (inner - (cols - 1) * gap) / cols;
+                        for (n, &ei) in apps.iter().enumerate() {
+                            let ch = if self.more == Some(ei) { bh - gap } else { self.row_h - gap };
+                            let cx = pad + n as i32 * (cw + gap);
+                            self.draw_card(text, ei, (cx, y, cw, ch), jobs.get(ENTRIES[ei].id));
+                        }
+                    }
+                }
             }
-            y += self.row_h;
+            y += bh;
         }
-        if vis.is_empty() {
+        if self.visible().is_empty() {
             let msg = if self.query.is_empty() {
                 "No apps in this category".to_string()
             } else {
@@ -490,310 +587,272 @@ impl Store {
             let msg = text.fit(&msg, w - 2 * pad);
             let tw = text.measure(&msg);
             let base = text.baseline(self.head() + self.row_h, self.row_h / 2);
-            text.draw(&mut self.cv, (w - tw) / 2, base, &msg, dim);
+            text.draw(&mut self.cv, (w - tw) / 2, base, &msg, DIM);
         }
 
-        // scroll bar
-        let max = self.max_scroll();
+        // scroll bar: a thin handle in a wide area a finger can grab
         if max > 0 {
             let sbw = self.scrollbar_w();
             let top = self.head();
             let view = (h - top).max(1);
-            let min_h = ((40.0 * self.scale).round() as i32).min(view);
+            let min_h = self.px(40.0).min(view);
             let bar_h = ((view as i64 * view as i64 / (view + max) as i64) as i32).max(min_h);
             let bar_y = top + ((view - bar_h) as i64 * self.scroll as i64 / max as i64) as i32;
             self.thumb = (bar_y, bar_h);
-            self.cv.rect(w - sbw, top, sbw, view, mix(th.menu_bg, 0x000000, 0.25));
             let active = self.drag.is_some() || self.hover == Some(Hit::Thumb);
-            let col = mix(th.menu_bg, th.menu_fg, if active { 0.65 } else { 0.4 });
-            self.cv.rect(w - sbw + 2, bar_y, sbw - 4, bar_h, col);
+            let tw = self.px(if active { 7.0 } else { 5.0 }).max(3);
+            let color = if active { DIM } else { mix(BG, DIM, 0.45) };
+            self.cv.round(w - sbw + (sbw - tw) / 2, bar_y + 2, tw, bar_h - 4, tw / 2, color);
             self.hits.push(((w - sbw, top, sbw, bar_y - top), Hit::Track(true)));
             self.hits.push(((w - sbw, bar_y + bar_h, sbw, h - bar_y - bar_h), Hit::Track(false)));
             self.hits.push(((w - sbw, bar_y, sbw, bar_h), Hit::Thumb));
         }
 
-        self.draw_toolbar(th, text, dim, jobs.get(installer::SYSTEM_UPDATE));
+        self.draw_toolbar(text);
     }
 
-    fn draw_toolbar(&mut self, th: &Theme, text: &mut Text, dim: u32, system: Option<&State>) {
+    fn draw_notice(&mut self, text: &mut Text, r: Rect) {
+        let (x, y, w, h) = r;
+        let pad = self.pad;
+        self.cv.round(x, y, w, h, self.px(14.0), mix(CARD, BLUE, 0.22));
+        let label = if self.confirm_desktop { "Confirm" } else { "Update desktop" };
+        let bw = text.measure(label) + 3 * pad;
+        let ph = self.px(32.0);
+        self.pill(text, (x + w - bw - pad, y + (h - ph) / 2, bw, ph), label, Hit::UpdateDesktop, Look::Strong);
+        let room = w - bw - 4 * pad;
+        let (a, b) = if self.confirm_desktop {
+            ("Restart the desktop?", "Open apps will close")
+        } else {
+            ("New version ready", "Kyanite Desktop")
+        };
+        for (dy, s, col) in [(h / 2 - self.px(20.0), a, FG), (h / 2, b, DIM)] {
+            let s = text.fit(s, room);
+            let base = text.baseline(y + dy, self.px(20.0));
+            text.draw(&mut self.cv, x + pad + pad / 2, base, &s, col);
+        }
+    }
+
+    fn draw_toolbar(&mut self, text: &mut Text) {
         let w = self.w;
         let pad = self.pad;
-        let m = (self.pad / 2).max(2);
-        self.cv.vgrad(0, 0, w, self.tb_h, th.top_a, th.top_b);
-        let bh = self.tb_h - 2 * m - 1;
-        let base = text.baseline(m, bh);
-        let title = "Kyanite Store";
-        let widths: Vec<i32> = CATEGORIES.iter().map(|l| text.measure(l) + 2 * pad).collect();
-        let total: i32 = widths.iter().map(|bw| bw + pad / 2).sum::<i32>() - pad / 2;
-        let mut x0 = pad + text.measure(title) + 2 * pad;
-        let aw = ((22.0 * self.scale).round() as i32).max(16);
-        // on a very narrow window the title gives its place to the tabs
-        let show_title = total <= w - x0 - pad || w - x0 >= 3 * aw + widths[0] * 3;
-        if !show_title {
-            x0 = 0;
+        self.cv.rect(0, 0, w, self.head(), BG);
+
+        // ---- search ----
+        let bh = self.px(36.0).min(self.sb_h - 4);
+        let (bx, by, bw) = (pad, (self.sb_h - bh) / 2 + 2, w - 2 * pad);
+        self.cv.round(bx, by, bw, bh, bh / 2, CARD);
+        // magnifier
+        let (cx, cy, r) = (bx + bh / 2 + 2, by + bh / 2 - 1, self.px(5.0).max(3));
+        self.cv.round(cx - r, cy - r, 2 * r + 1, 2 * r + 1, r, DIM);
+        let t = self.px(2.0).max(1);
+        self.cv.round(cx - r + t, cy - r + t, 2 * (r - t) + 1, 2 * (r - t) + 1, r - t, CARD);
+        for i in 0..r {
+            self.cv.rect(cx + r * 2 / 3 + i, cy + r * 2 / 3 + i, t, t, DIM);
         }
-        let overflow = total > w - x0 - pad;
-        let (left, right) = if overflow { (x0 + aw, w - aw) } else { (x0, w) };
+        let tx = cx + r + pad;
+        let base = text.baseline(by, bh);
+        if self.query.is_empty() {
+            let hint = text.fit("Search apps", bx + bw - tx - pad);
+            text.draw(&mut self.cv, tx, base, &hint, DIM);
+        } else {
+            let q = text.fit(&self.query, bx + bw - tx - bh - pad);
+            text.draw(&mut self.cv, tx, base, &q, FG);
+            let caret = tx + text.measure(&q) + 1;
+            self.cv.rect(caret, by + 8, 2, bh - 16, BLUE);
+            let xw = text.measure("x");
+            let col = if self.hover == Some(Hit::ClearSearch) { FG } else { DIM };
+            text.draw(&mut self.cv, bx + bw - bh / 2 - xw / 2, base, "x", col);
+            self.hits.push(((bx + bw - bh, by, bh, bh), Hit::ClearSearch));
+        }
+
+        // ---- category chips ----
+        let gap = self.px(6.0);
+        let ch = self.px(30.0).min(self.tb_h - 4);
+        let y = self.sb_h + (self.tb_h - ch) / 2;
+        let widths: Vec<i32> = CATEGORIES.iter().map(|l| text.measure(l) + 2 * pad + gap).collect();
+        let total: i32 = widths.iter().map(|cw| cw + gap).sum::<i32>() - gap;
+        let aw = self.px(28.0).max(16);
+        let overflow = total > w - 2 * pad;
+        let (left, right) = (pad, w - pad);
+        // the arrows sit on top of the chips, only on the side that has more
+        let edge = aw + gap;
         let max_off = if overflow { (total - (right - left)).max(0) } else { 0 };
         if self.reveal_tab {
-            let start: i32 = widths[..self.cat].iter().map(|bw| bw + pad / 2).sum();
-            self.tab_off = self.tab_off.max(start + widths[self.cat] - (right - left)).min(start);
+            let start: i32 = widths[..self.cat].iter().map(|cw| cw + gap).sum();
+            let room = right - left;
+            self.tab_off = self.tab_off.max(start + widths[self.cat] - room + edge).min(start - edge);
             self.reveal_tab = false;
         }
         self.tab_off = self.tab_off.clamp(0, max_off);
 
         let mut x = left - self.tab_off;
+        let base = text.baseline(y, ch);
         for (i, label) in CATEGORIES.iter().enumerate() {
-            let bw = widths[i];
+            let cw = widths[i];
             let sel = self.cat == i;
             let hov = self.hover == Some(Hit::Tab(i));
             if sel || hov {
-                self.cv.vgrad(x, m, bw, bh, th.top_hover_a, th.top_hover_b);
-                if sel {
-                    self.cv.border(x, m, bw, bh, th.btn_border);
-                }
+                self.cv.round(x, y, cw, ch, ch / 2, if sel { FG } else { CARD });
             }
-            let col = if sel || hov { th.top_hover_fg } else { th.top_fg };
-            text.draw(&mut self.cv, x + pad, base, label, col);
+            let tw = text.measure(label);
+            text.draw(&mut self.cv, x + (cw - tw) / 2, base, label, if sel { BG } else { DIM });
             // only the part that is in view can be clicked
-            let (a, b) = (x.max(left), (x + bw).min(right));
+            let lo = if self.tab_off > 0 { edge } else { left };
+            let hi = if self.tab_off < max_off { w - edge } else { right };
+            let (a, b) = (x.max(lo), (x + cw).min(hi));
             if b > a {
-                self.hits.push(((a, m, b - a, bh), Hit::Tab(i)));
+                self.hits.push(((a, y, b - a, ch), Hit::Tab(i)));
             }
-            x += bw + pad / 2;
+            x += cw + gap;
         }
-        // cover what the scrolled tabs drew outside their area
-        self.cv.vgrad(0, 0, left, self.tb_h, th.top_a, th.top_b);
-        self.cv.vgrad(right, 0, w - right, self.tb_h, th.top_a, th.top_b);
-        self.cv.rect(0, self.tb_h - 1, w, 1, th.top_line);
-        if show_title {
-            text.draw(&mut self.cv, pad, base, title, th.accent);
-        }
+        // cover what the scrolled chips drew outside their area
+        self.cv.rect(0, y, left, ch, BG);
+        self.cv.rect(right, y, w - right, ch, BG);
         if overflow {
             for (ax, label, hit, enabled) in [
-                (x0, "<", Hit::TabsLeft, self.tab_off > 0),
-                (w - aw, ">", Hit::TabsRight, self.tab_off < max_off),
+                (2, "<", Hit::TabsLeft, self.tab_off > 0),
+                (w - aw - 2, ">", Hit::TabsRight, self.tab_off < max_off),
             ] {
-                // its place stays reserved, so the tabs do not move under the pointer
                 if !enabled {
                     continue;
                 }
-                if self.hover == Some(hit) {
-                    self.cv.vgrad(ax, m, aw, bh, th.top_hover_a, th.top_hover_b);
-                }
-                self.cv.border(ax, m, aw, bh, th.btn_border);
-                let col = th.top_fg;
+                let cover = if ax < w / 2 { 0 } else { w - edge };
+                self.cv.rect(cover, y, edge, ch, BG);
+                self.cv.round(ax, y, aw, ch, ch / 2, if self.hover == Some(hit) { FIELD } else { CARD });
                 let tw = text.measure(label);
-                text.draw(&mut self.cv, ax + (aw - tw) / 2, base, label, col);
-                self.hits.push(((ax, m, aw, bh), hit));
+                text.draw(&mut self.cv, ax + (aw - tw) / 2, base, label, FG);
+                self.hits.push(((ax, y, aw, ch), hit));
             }
-        } else if let Some(b) = self.backend {
-            let s = format!("packages: {}", b.name());
-            let tw = text.measure(&s);
-            if x + tw + 2 * pad < w {
-                text.draw(&mut self.cv, w - pad - tw, base, &s, mix(th.top_fg, th.top_b, 0.4));
-            }
-        }
-        // search box
-        let (sy, sh) = (self.tb_h, self.sb_h);
-        self.cv.rect(0, sy, w, sh, mix(th.menu_bg, 0x000000, 0.12));
-        self.cv.rect(0, sy + sh - 1, w, 1, th.menu_sep);
-        let (bx, by) = (pad, sy + m + 1);
-        let bh2 = sh - 2 * m - 2;
-        // "Update all", at the right of the search box
-        let mut bw = w - 2 * pad;
-        if self.backend.is_some() {
-            let label = match system {
-                Some(State::Running { label, .. }) => label.as_str(),
-                Some(State::Waiting(_)) => "Waiting...",
-                Some(State::Failed(_)) => "Failed, retry",
-                _ => "Update all",
-            };
-            let uw = text.measure(label) + 3 * pad;
-            let ux = w - pad - uw;
-            let hov = self.hover == Some(Hit::UpdateAll);
-            let t = if hov { 0.18 } else { 0.08 };
-            self.cv.rect(ux, by, uw, bh2, mix(th.menu_bg, 0xFFFFFF, t));
-            self.cv.border(ux, by, uw, bh2, mix(th.menu_bg, th.menu_fg, 0.35));
-            let ub = text.baseline(by, bh2);
-            let lx = ux + (uw - text.measure(label)) / 2;
-            text.draw(&mut self.cv, lx, ub, label, th.menu_fg);
-            self.hits.push(((ux, by, uw, bh2), Hit::UpdateAll));
-            bw -= uw + pad;
-        }
-        if self.desktop_update {
-            let label = if self.confirm_desktop { "Closes open apps: confirm" } else { "Update desktop" };
-            let dw = text.measure(label) + 3 * pad;
-            let dx = pad + bw - dw;
-            let hov = self.hover == Some(Hit::UpdateDesktop);
-            let t = if hov { 0.18 } else { 0.0 };
-            self.cv.vgrad(dx, by, dw, bh2, mix(th.menu_hi_a, 0xFFFFFF, t), mix(th.menu_hi_b, 0xFFFFFF, t));
-            let db = text.baseline(by, bh2);
-            let lx = dx + (dw - text.measure(label)) / 2;
-            text.draw(&mut self.cv, lx, db, label, th.menu_hi_fg);
-            self.hits.push(((dx, by, dw, bh2), Hit::UpdateDesktop));
-            bw -= dw + pad;
-        }
-        self.cv.rect(bx, by, bw, bh2, mix(th.menu_bg, 0x000000, 0.3));
-        self.cv.border(bx, by, bw, bh2, mix(th.menu_bg, th.menu_fg, 0.3));
-        let sbase = text.baseline(by, bh2);
-        if self.query.is_empty() {
-            text.draw(&mut self.cv, bx + pad, sbase, "Search apps: just start typing", dim);
-        } else {
-            let q = text.fit(&self.query, bw - 4 * pad - bh2);
-            text.draw(&mut self.cv, bx + pad, sbase, &q, th.menu_fg);
-            let cx = bx + pad + text.measure(&q) + 1;
-            self.cv.rect(cx, by + 4, 1, bh2 - 8, th.accent);
-            // clear button
-            let hov = self.hover == Some(Hit::ClearSearch);
-            let xw = text.measure("x");
-            let col = if hov { th.menu_fg } else { dim };
-            text.draw(&mut self.cv, bx + bw - pad - xw, sbase, "x", col);
-            self.hits.push(((bx + bw - 2 * pad - xw, by, 2 * pad + xw, bh2), Hit::ClearSearch));
         }
     }
 
-    fn draw_row(
-        &mut self,
-        th: &Theme,
-        text: &mut Text,
-        ei: usize,
-        y: i32,
-        dim: u32,
-        job: Option<&State>,
-    ) {
+    /// One app: icon, name, summary and a single button. An installed app keeps
+    /// its other actions behind "...".
+    fn draw_card(&mut self, text: &mut Text, ei: usize, r: Rect, job: Option<&State>) {
+        let (x, y, w, h) = r;
         let e: &'static Entry = &ENTRIES[ei];
         let st = self.status[ei].clone();
-        let (w, rh, pad) = (self.w, self.row_h, self.pad);
-        let cy = y + rh / 2;
+        let pad = self.pad;
+        let open = self.more == Some(ei);
+        // height of the part that is always there
+        let main = self.row_h - self.px(8.0);
+        self.cv.round(x, y, w, h, self.px(14.0), CARD);
 
-        // separator
-        self.cv.rect(pad, y + rh - 1, w - 2 * pad, 1, mix(th.menu_bg, th.menu_fg, 0.12));
-
-        // icon
         let ic = self.icon_px;
         let logo = if e.icon.is_empty() {
             self.icons.app(&st.icon, e.name, ic as usize)
         } else {
             self.icons.embedded(e.id, e.icon, e.name, ic as usize)
         };
-        logo.blit(&mut self.cv, pad, cy - ic / 2);
+        logo.blit(&mut self.cv, x + pad, y + (main - ic) / 2);
 
-        // right side: buttons / spinner / reason
-        let right_edge = w - pad - if self.max_scroll() > 0 { self.scrollbar_w() } else { 6 };
-        let left_limit: i32; // the text may extend up to here
-        let failed = matches!(job, Some(State::Failed(_)));
-        let bh = (28.0 * self.scale).round() as i32;
-        // in a narrow window the buttons of an installed app take the second line
+        let ph = self.px(30.0);
+        let py = y + (main - ph) / 2;
+        let bw = self.px(76.0).max(text.measure("Install") + 2 * pad);
+        let bx = x + w - pad - bw;
+        let installed = st.desktop.is_some();
+        let updatable = st.outdated || (e.package.is_empty() && e.version_hint == "latest");
+        let mut text_right = bx;
         let size = self.sizes.lock().ok().and_then(|g| g.get(ei).copied().flatten());
-        let compact = st.desktop.is_some()
-            && !matches!(job, Some(State::Running { .. } | State::Waiting(_)))
-            && w < (640.0 * self.scale).round() as i32;
-        let by = if compact { y + rh - bh - 4 } else { cy - bh / 2 };
-        let mut note: Option<(String, u32)> = None;
+        let mut line = match size {
+            Some(mb) if !installed => format!("{} \u{b7} {}", sizes::label(mb), e.summary),
+            _ => e.summary.to_string(),
+        };
+        let mut color = DIM;
 
-        let busy: Option<(String, u32, u32)> = match job {
+        match job {
             Some(State::Running { step, total, label }) => {
-                Some((format!("{} ({}/{})", label, step + 1, total), th.accent, th.menu_fg))
+                line = format!("{} ({}/{})", label, step + 1, total);
+                color = LINK;
+                self.pill(text, (bx, py, bw, ph), "Cancel", Hit::Cancel(ei), Look::Plain);
+                // progress along the bottom of the card
+                let (lx, lw, t) = (x + pad, w - 2 * pad, self.px(3.0).max(2));
+                let done = lw * (*step as i32 + 1) / (*total as i32).max(1);
+                self.cv.round(lx, y + main - t - 3, lw, t, t / 2, FIELD);
+                self.cv.round(lx, y + main - t - 3, done, t, t / 2, BLUE);
             }
-            Some(State::Waiting(m)) => Some((m.clone(), mix(th.accent, th.menu_bg, 0.5), dim)),
-            _ => None,
-        };
-        if let Some((label, spin_col, txt_col)) = busy {
-            let r = (9.0 * self.scale).round() as i32;
-            let dot = (1.7 * self.scale).max(1.2);
-            let by = cy - bh / 2;
-            let edge = self.button(th, text, right_edge, by, "Cancel", Hit::Cancel(ei), false);
-            spinner(&mut self.cv, edge - r - 2, cy, r, dot, self.frame, spin_col);
-            let maxw = ((250.0 * self.scale).round() as i32).min(edge - 2 * r - 2 * pad - 110).max(20);
-            let s = text.fit(&label, maxw);
-            let tw = text.measure(&s);
-            let tx = edge - 2 * r - 2 * pad - tw;
-            let base = text.baseline(cy - bh / 2, bh);
-            text.draw(&mut self.cv, tx, base, &s, txt_col);
-            left_limit = tx - pad;
-        } else if st.desktop.is_some() {
-            if compact {
-                self.pad = (pad / 2).max(2);
+            Some(State::Waiting(m)) => {
+                line = m.clone();
+                self.pill(text, (bx, py, bw, ph), "Cancel", Hit::Cancel(ei), Look::Plain);
             }
-            let mut r = right_edge;
-            r = self.button(th, text, r, by, "Open", Hit::Open(ei), true);
-            if self.show_desktop_btn {
-                let label = if compact { "To desktop" } else { "Add to desktop" };
-                r = self.button(th, text, r, by, label, Hit::Desktop(ei), false);
-            }
-            if self.backend.is_some() {
-                let label = if self.confirm == Some(ei) {
-                    "Click again to confirm"
+            _ => {
+                if let Some(State::Failed(msg)) = job {
+                    line = msg.clone();
+                    color = ERROR;
+                }
+                if installed {
+                    if st.outdated && self.backend.is_some() {
+                        self.pill(text, (bx, py, bw, ph), "Update", Hit::Update(ei), Look::Strong);
+                    } else {
+                        self.pill(text, (bx, py, bw, ph), "Open", Hit::Open(ei), Look::Plain);
+                    }
+                    // three dots
+                    let mx = bx - ph - self.px(4.0);
+                    if open || self.hover == Some(Hit::More(ei)) {
+                        self.cv.round(mx, py, ph, ph, ph / 2, FIELD);
+                    }
+                    let d = self.px(4.0).max(3);
+                    for k in -1..=1 {
+                        self.cv.round(mx + ph / 2 - d / 2 + k * (d + 2), py + ph / 2 - d / 2, d, d, d / 2, DIM);
+                    }
+                    self.hits.push(((mx, py, ph, ph), Hit::More(ei)));
+                    text_right = mx;
                 } else {
-                    "Uninstall"
-                };
-                r = self.button(th, text, r, by, label, Hit::Uninstall(ei), false);
-                if st.outdated || (e.package.is_empty() && e.version_hint == "latest") {
-                    r = self.button(th, text, r, by, "Update", Hit::Update(ei), st.outdated);
+                    match e.available(self.backend) {
+                        Ok(()) => {
+                            let label = if color == ERROR { "Retry" } else { "Install" };
+                            self.pill(text, (bx, py, bw, ph), label, Hit::Install(ei), Look::Get);
+                        }
+                        Err(why) => {
+                            line = why;
+                            text_right = x + w;
+                        }
+                    }
                 }
             }
-            left_limit = if compact { right_edge } else { r };
-            self.pad = pad;
-        } else {
-            match e.available(self.backend) {
-                Ok(()) => {
-                    let label = if failed { "Retry" } else { "Install" };
-                    left_limit = self.button(th, text, right_edge, by, label, Hit::Install(ei), true);
-                }
-                Err(why) => {
-                    let tw = text.measure(&why);
-                    let base = text.baseline(cy - bh / 2, bh);
-                    text.draw(&mut self.cv, right_edge - tw, base, &why, dim);
-                    left_limit = right_edge - tw - pad;
-                }
-            }
-        }
-        if let Some(State::Failed(msg)) = job {
-            note = Some((msg.clone(), 0xE0705F));
         }
 
-        // name + version, and below the summary (or the error)
-        let tx = pad + ic + pad + pad / 2;
-        let avail = (left_limit - tx - pad).max(20);
-        let line_h = rh / 2;
-        let b1 = text.baseline(y + rh / 2 - line_h + rh / 12, line_h);
-        let b2 = text.baseline(y + rh / 2 - rh / 12, line_h);
+        let tx = x + pad + ic + pad + pad / 4;
+        let avail = (text_right - tx - pad / 2).max(20);
+        let lh = self.px(21.0);
+        let top = y + main / 2 - lh;
         let name = text.fit(e.name, avail);
-        text.draw(&mut self.cv, tx, b1, &name, th.menu_fg);
-        let ver = st
-            .version
-            .clone()
-            .or_else(|| {
-                if e.version_hint.is_empty() {
-                    None
-                } else {
-                    Some(e.version_hint.to_string())
-                }
-            })
-            .unwrap_or_default();
-        if !ver.is_empty() {
-            let nw = text.measure(&name) + pad;
-            if nw + text.measure(&ver) <= avail {
-                text.draw(&mut self.cv, tx + nw, b1, &ver, dim);
-            }
+        let base = text.baseline(top, lh);
+        text.draw(&mut self.cv, tx, base, &name, FG);
+        let ver = st.version.clone().unwrap_or_default();
+        let nw = text.measure(&name) + pad;
+        if !ver.is_empty() && nw + text.measure(&ver) <= avail {
+            text.draw(&mut self.cv, tx + nw, base, &ver, mix(DIM, BG, 0.3));
         }
-        let (line, col) = match note {
-            Some((m, c)) => (m, c),
-            None => (e.summary.to_string(), dim),
-        };
-        let line = match size {
-            Some(mb) if st.desktop.is_none() && col == dim => format!("{} \u{b7} {}", sizes::label(mb), line),
-            _ => line,
-        };
-        if !compact {
-            let line = text.fit(&line, avail);
-            text.draw(&mut self.cv, tx, b2, &line, col);
-        } else if col != dim {
-            // an error replaces the name, the buttons are below
-            let line = text.fit(&line, avail);
-            self.cv.rect(tx, y + 2, avail, rh - bh - 8, th.menu_bg);
-            text.draw(&mut self.cv, tx, b1, &line, col);
+        let line = text.fit(&line, avail);
+        let base = text.baseline(top + lh, lh);
+        text.draw(&mut self.cv, tx, base, &line, color);
+
+        // the other actions
+        if open && installed {
+            let mut items: Vec<(&str, Hit, Look)> = Vec::new();
+            if self.backend.is_some() {
+                if updatable && !st.outdated {
+                    items.push(("Update", Hit::Update(ei), Look::Plain));
+                }
+                let confirm = self.confirm == Some(ei);
+                items.push((
+                    if confirm { "Confirm?" } else { "Uninstall" },
+                    Hit::Uninstall(ei),
+                    if confirm { Look::Strong } else { Look::Plain },
+                ));
+            }
+            if self.show_desktop_btn {
+                items.push(("To desktop", Hit::Desktop(ei), Look::Plain));
+            }
+            let n = items.len() as i32;
+            if n > 0 {
+                let g = self.px(6.0);
+                let each = (w - 2 * pad - (n - 1) * g) / n;
+                for (i, (label, hit, look)) in items.into_iter().enumerate() {
+                    self.pill(text, (x + pad + i as i32 * (each + g), y + main + self.px(4.0), each, ph), label, hit, look);
+                }
+            }
         }
     }
 }
@@ -901,6 +960,30 @@ mod tests {
     }
 
     #[test]
+    fn the_width_chooses_the_layout() {
+        let mut s = Store::new(1, 2, 1.0, 780, 520, true);
+        let mut t = Text::new(FONT, 13.0).unwrap();
+        s.backend = Some(Backend::Apt);
+        s.desktop_update = true;
+        for (w, h, cols) in [(780, 520, 2), (400, 760, 1), (900, 400, 2)] {
+            s.resize(w, h);
+            s.render(&Theme::kyanite(), &mut t, &HashMap::new());
+            assert_eq!(s.cols, cols);
+            // every control is on screen and can be clicked
+            for want in [Hit::Tab(0), Hit::UpdateAll, Hit::UpdateDesktop] {
+                let &((x, y, bw, bh), _) = s.hits.iter().find(|(_, h)| *h == want).expect("a control");
+                assert!(x >= 0 && x + bw <= w);
+                assert_eq!(s.hit_at(x + bw / 2, y + bh / 2), Some(want));
+            }
+            for (r, hit) in &s.hits {
+                if matches!(hit, Hit::Install(_) | Hit::Open(_)) {
+                    assert!(r.0 >= 0 && r.0 + r.2 <= w, "{:?} outside {}", r, w);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn scrolling_is_clamped() {
         let mut s = Store::new(1, 2, 1.0, 760, 200, true);
         s.scroll_by(10_000);
@@ -926,7 +1009,7 @@ mod shot {
         let mut s = Store::new(1, 2, 1.0, env("SHOT_W", 780), env("SHOT_H", 520), true);
         let mut t = Text::new(FONT, 13.0).unwrap();
         s.backend = Some(Backend::Apt);
-        s.status[1] = Status { desktop: Some("x".into()), icon: String::new(), version: Some("128.4.0esr".into()), outdated: false };
+        s.status[1] = Status { desktop: Some("x".into()), icon: String::new(), version: Some("1.96".into()), outdated: false };
         s.frame = 3;
         let mut j = HashMap::new();
         j.insert("scite", State::Running { step: 1, total: 5, label: "Installing mawk scite xdg-utils".into() });

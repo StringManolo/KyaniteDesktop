@@ -917,6 +917,7 @@ impl Panel {
         self.dirty_top = true;
         self.dirty_bottom = true;
         self.desk_resize();
+        self.store_screen_resized();
     }
 
     fn redraw_top(&mut self) {

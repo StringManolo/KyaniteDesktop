@@ -54,6 +54,27 @@ impl Canvas {
         self.rect(x + w - 1, y, 1, h, c);
     }
 
+    /// Filled rectangle with rounded, smoothed corners.
+    pub fn round(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, c: u32) {
+        let r = r.min(w / 2).min(h / 2).max(0);
+        self.rect(x, y + r, w, h - 2 * r, c);
+        self.rect(x + r, y, w - 2 * r, r, c);
+        self.rect(x + r, y + h - r, w - 2 * r, r, c);
+        for dy in 0..r {
+            for dx in 0..r {
+                let (fx, fy) = (r as f32 - dx as f32 - 0.5, r as f32 - dy as f32 - 0.5);
+                let a = (r as f32 + 0.5 - (fx * fx + fy * fy).sqrt()).clamp(0.0, 1.0);
+                if a == 0.0 {
+                    continue;
+                }
+                let a = (a * 255.0) as u8;
+                for (px, py) in [(x + dx, y + dy), (x + w - 1 - dx, y + dy), (x + dx, y + h - 1 - dy), (x + w - 1 - dx, y + h - 1 - dy)] {
+                    self.blend(px, py, c, a);
+                }
+            }
+        }
+    }
+
     /// Draw an image whose colours are premultiplied by its alpha.
     pub fn blit_premul(&mut self, x: i32, y: i32, w: usize, h: usize, rgb: &[u32], alpha: &[u8]) {
         for yy in 0..h {
