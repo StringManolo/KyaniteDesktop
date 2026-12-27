@@ -265,7 +265,7 @@ fn start_terminal(cfg: &Config) -> Option<i32> {
     }
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]);
-    if argv[0].rsplit('/').next() == Some("xterm") && argv.len() == 1 {
+    if argv[0].rsplit('/').next().is_some_and(|p| p == "urxvt" || p == "xterm") && argv.len() == 1 {
         cmd.args(["-geometry", "80x24+10+40"]);
     }
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(open_log("terminal"));
@@ -323,6 +323,7 @@ pub fn run(cfg: Config) -> Result<(), Box<dyn Error>> {
 
     openbox::write_config(&cfg);
     set_resources(&conn, root, &cfg);
+    crate::apps::restart_compositor(&cfg);
     set_root_cursor(&conn, root);
 
     let (stx, srx) = mpsc::channel::<SessionMsg>();
@@ -389,6 +390,7 @@ pub fn run(cfg: Config) -> Result<(), Box<dyn Error>> {
             Ok(SessionMsg::Reload) => {
                 openbox::write_config(&cfg);
                 set_resources(&conn, root, &cfg);
+                crate::apps::restart_compositor(&cfg);
                 reconfigure_openbox(&cfg);
                 let _ = wall_tx.send(WallMsg::Rescan);
                 klog!("[Desktop] reloaded");

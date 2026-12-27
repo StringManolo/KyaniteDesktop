@@ -1,6 +1,6 @@
 name: gui-deps
 
-# Builds kyanite-gui-deps-<arch>.tar.xz: exactly the files that `kpkg add curl openbox xterm rxvt-unicode` would
+# Builds kyanite-gui-deps-<arch>.tar.xz: exactly the files that `kpkg add curl openbox rxvt-unicode xcompmgr` would
 # put into a fresh Kyanite rootfs, so KyaniteAndroid can ship them inside the APK and the GUI checkbox
 # no longer has to resolve and download Debian packages on the phone.
 #
@@ -15,7 +15,7 @@ on:
     inputs:
       packages:
         type: string
-        default: "curl openbox xterm rxvt-unicode"
+        default: "curl openbox rxvt-unicode xcompmgr"
       kyanite_tag:
         type: string
         default: "latest"
@@ -23,7 +23,7 @@ on:
     inputs:
       packages:
         description: "kpkg packages"
-        default: "curl openbox xterm rxvt-unicode"
+        default: "curl openbox rxvt-unicode xcompmgr"
       kyanite_tag:
         description: "Kyanite release tag (or latest)"
         default: "latest"
@@ -40,7 +40,7 @@ jobs:
           - { name: x86_64,  debian: amd64 }
     env:
       KYANITE_REPO: StringManolo/Kyanite
-      PKGS: ${{ inputs.packages || 'curl openbox xterm rxvt-unicode' }}
+      PKGS: ${{ inputs.packages || 'curl openbox rxvt-unicode xcompmgr' }}
       KTAG: ${{ inputs.kyanite_tag || 'latest' }}
     steps:
       - name: Download rootfs (target arch + x86_64 for the kpkg binary)

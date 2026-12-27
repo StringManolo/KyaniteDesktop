@@ -144,6 +144,7 @@ fn is_terminal(icon: &str, name: &str) -> bool {
     let n = name.trim().to_lowercase();
     icon == "kyanite-terminal"
         || icon.contains("xterm")
+        || icon.contains("urxvt")
         || icon.ends_with("terminal")
         || n == "terminal"
         || n.contains("xterm")

@@ -383,6 +383,14 @@ pub fn run_cancellable(
 }
 
 /// Run a program detached (own process group), reaping it in a thread.
+/// (Re)starts the compositor. It does not follow screen size changes, so this runs again after each one.
+pub fn restart_compositor(cfg: &crate::config::Config) {
+    if cfg.terminal_transparency == "real" {
+        let cmd = "pkill -x xcompmgr; sleep 1; exec xcompmgr";
+        spawn(&["sh".to_string(), "-c".to_string(), cmd.to_string()], None);
+    }
+}
+
 pub fn spawn_local(argv: &[String], cwd: Option<&str>) {
     if argv.is_empty() {
         return;

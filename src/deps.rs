@@ -48,7 +48,7 @@ pub fn ensure(cfg: &Config) -> bool {
         .first()
         .cloned()
         .unwrap_or_else(|| "openbox".to_string());
-    if have(&ob) {
+    if have(&ob) && (have("urxvt") || !is_kyanite()) {
         return true;
     }
     if !cfg.auto_install || !is_kyanite() {

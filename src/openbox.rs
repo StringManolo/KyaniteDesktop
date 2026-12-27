@@ -100,7 +100,8 @@ pub fn xres(cfg: &Config) -> Vec<(&'static str, String)> {
         ("URxvt*keysym.Control-Shift-V", "eval:paste_clipboard"),
         ("URxvt*keysym.Shift-Insert", "eval:paste_clipboard"),
         ("URxvt*keysym.Control-Insert", "eval:selection_to_clipboard"),
-        ("URxvt*keysym.Control-Shift-A", "kyanite-clip:all"),
+        ("URxvt*keysym.Control-Shift-F9", "kyanite-clip:all"),
+        ("URxvt*loginShell", "true"),
         ("URxvt*iso14755", "false"),
         ("URxvt*iso14755_52", "false"),
     ];
@@ -108,7 +109,14 @@ pub fn xres(cfg: &Config) -> Vec<(&'static str, String)> {
         fixed.iter().map(|(k, v)| (*k, v.to_string())).collect();
     out.push(("XTerm*background", color.clone()));
     out.push(("URxvt*background", color));
-    out.push(("URxvt*transparent", (opacity < 100).to_string()));
+    let real = cfg.terminal_transparency == "real";
+    if real {
+        // true alpha: a 32 bit window, blended by xcompmgr
+        out.retain(|(k, _)| *k != "URxvt*background");
+        out.push(("URxvt*background", format!("[{}]{}", opacity, cfg.terminal_color)));
+    }
+    out.push(("URxvt*depth", if real { "32" } else { "24" }.to_string()));
+    out.push(("URxvt*transparent", (!real && opacity < 100).to_string()));
     out.push(("URxvt*shading", (100 - opacity).to_string()));
     out.push(("URxvt*tintColor", tint));
     out

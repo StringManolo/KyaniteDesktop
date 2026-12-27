@@ -918,6 +918,7 @@ impl Panel {
         self.dirty_bottom = true;
         self.desk_resize();
         self.store_screen_resized();
+        crate::apps::restart_compositor(&self.cfg);
     }
 
     fn redraw_top(&mut self) {
