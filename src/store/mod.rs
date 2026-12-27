@@ -20,6 +20,11 @@ use installer::State;
 
 type Rect = (i32, i32, i32, i32);
 
+/// Written by KyaniteAndroid when it has downloaded a newer desktop.
+const UPDATE_READY: &str = "~/.cache/kyanite-desktop/update-ready";
+/// Exit status that asks KyaniteAndroid to restart the desktop with it.
+pub const RESTART_FOR_UPDATE: i32 = 42;
+
 /// What a click on a button does. `usize` is an index into `ENTRIES`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Hit {
@@ -32,6 +37,8 @@ pub enum Hit {
     Update(usize),
     Cancel(usize),
     UpdateAll,
+    /// Restart the desktop into the version the Android app has downloaded.
+    UpdateDesktop,
     TabsLeft,
     TabsRight,
     /// The handle of the scroll bar.
@@ -65,6 +72,10 @@ pub struct Store {
     pub drag: Option<i32>,
     /// Handle of the scroll bar as last drawn: (top, height).
     thumb: (i32, i32),
+    /// The Android app has a newer desktop ready (it writes `UPDATE_READY`).
+    pub desktop_update: bool,
+    /// "Update desktop" was clicked once: the next click restarts.
+    pub confirm_desktop: bool,
     /// Horizontal scroll of the category tabs.
     tab_off: i32,
     /// Bring the selected tab into view on the next draw.
@@ -147,6 +158,8 @@ impl Store {
             sizes: Default::default(),
             dirty: false,
             thumb: (0, 0),
+            desktop_update: false,
+            confirm_desktop: false,
             tab_off: 0,
             reveal_tab: true,
             hover: None,
@@ -180,6 +193,7 @@ impl Store {
     /// Read from the system which apps are installed and their versions.
     pub fn rescan(&mut self) {
         self.backend = installer::detect_backend();
+        self.desktop_update = crate::agent::configured() && Path::new(&installer::expand(UPDATE_READY)).is_file();
         for (i, e) in ENTRIES.iter().enumerate() {
             let desktop = installer::desktop_file(e);
             let icon = desktop
@@ -396,7 +410,7 @@ impl Store {
                     && (!in_head
                         || matches!(
                             h,
-                            Hit::Tab(_) | Hit::ClearSearch | Hit::UpdateAll | Hit::TabsLeft | Hit::TabsRight
+                            Hit::Tab(_) | Hit::ClearSearch | Hit::UpdateAll | Hit::UpdateDesktop | Hit::TabsLeft | Hit::TabsRight
                         ))
             })
             .map(|(_, h)| *h)
@@ -560,11 +574,15 @@ impl Store {
                 (x0, "<", Hit::TabsLeft, self.tab_off > 0),
                 (w - aw, ">", Hit::TabsRight, self.tab_off < max_off),
             ] {
-                if enabled && self.hover == Some(hit) {
+                // its place stays reserved, so the tabs do not move under the pointer
+                if !enabled {
+                    continue;
+                }
+                if self.hover == Some(hit) {
                     self.cv.vgrad(ax, m, aw, bh, th.top_hover_a, th.top_hover_b);
                 }
                 self.cv.border(ax, m, aw, bh, th.btn_border);
-                let col = if enabled { th.top_fg } else { mix(th.top_fg, th.top_b, 0.7) };
+                let col = th.top_fg;
                 let tw = text.measure(label);
                 text.draw(&mut self.cv, ax + (aw - tw) / 2, base, label, col);
                 self.hits.push(((ax, m, aw, bh), hit));
@@ -602,6 +620,19 @@ impl Store {
             text.draw(&mut self.cv, lx, ub, label, th.menu_fg);
             self.hits.push(((ux, by, uw, bh2), Hit::UpdateAll));
             bw -= uw + pad;
+        }
+        if self.desktop_update {
+            let label = if self.confirm_desktop { "Closes open apps: confirm" } else { "Update desktop" };
+            let dw = text.measure(label) + 3 * pad;
+            let dx = pad + bw - dw;
+            let hov = self.hover == Some(Hit::UpdateDesktop);
+            let t = if hov { 0.18 } else { 0.0 };
+            self.cv.vgrad(dx, by, dw, bh2, mix(th.menu_hi_a, 0xFFFFFF, t), mix(th.menu_hi_b, 0xFFFFFF, t));
+            let db = text.baseline(by, bh2);
+            let lx = dx + (dw - text.measure(label)) / 2;
+            text.draw(&mut self.cv, lx, db, label, th.menu_hi_fg);
+            self.hits.push(((dx, by, dw, bh2), Hit::UpdateDesktop));
+            bw -= dw + pad;
         }
         self.cv.rect(bx, by, bw, bh2, mix(th.menu_bg, 0x000000, 0.3));
         self.cv.border(bx, by, bw, bh2, mix(th.menu_bg, th.menu_fg, 0.3));
@@ -840,11 +871,16 @@ mod tests {
         assert!(s.hits.iter().any(|(_, h)| *h == Hit::TabsLeft));
         assert!(s.hits.iter().any(|(_, h)| *h == Hit::Tab(CATEGORIES.len() - 1)));
         assert!(s.tab_off > 0);
+        // at the last tab there is nothing further right
+        assert!(!s.hits.iter().any(|(_, h)| *h == Hit::TabsRight));
         for _ in 0..20 {
             s.scroll_tabs(-1);
         }
         s.select_tab(0);
         s.render(&Theme::kyanite(), &mut t, &HashMap::new());
+        // and at the first one, nothing further left
+        assert!(!s.hits.iter().any(|(_, h)| *h == Hit::TabsLeft));
+        assert!(s.hits.iter().any(|(_, h)| *h == Hit::TabsRight));
         let (r, _) = *s.hits.iter().find(|(_, h)| *h == Hit::Thumb).expect("a handle");
         s.grab_thumb(r.1 + 2);
         s.drag_to(10_000);

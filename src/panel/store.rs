@@ -291,6 +291,22 @@ impl Panel {
         }
     }
 
+    /// Two clicks: the restart closes the open apps. Ignored while something is
+    /// being installed.
+    fn store_update_desktop(&mut self) {
+        let busy = self.store_jobs.lock().map_or(true, |g| g.values().any(installer::is_active));
+        let Some(s) = self.store.as_mut() else { return };
+        if busy {
+            s.confirm_desktop = false;
+        } else if s.confirm_desktop {
+            klog!("[Store] restarting to update the desktop");
+            std::process::exit(crate::store::RESTART_FOR_UPDATE);
+        } else {
+            s.confirm_desktop = true;
+        }
+        s.dirty = true;
+    }
+
     fn store_update_all(&mut self) {
         let (backend, apps) = match self.store.as_ref() {
             Some(s) => match s.backend {
@@ -343,6 +359,9 @@ impl Panel {
         // Uninstall asks for a second click; any other click cancels it.
         let mut was_confirm = None;
         if let Some(s) = self.store.as_mut() {
+            if hit != Hit::UpdateDesktop {
+                s.confirm_desktop = false;
+            }
             if !matches!(hit, Hit::Uninstall(_)) {
                 s.confirm = None;
             } else {
@@ -387,6 +406,7 @@ impl Panel {
                 self.store_run(ei, Mode::Install);
             }
             Hit::UpdateAll => self.store_update_all(),
+            Hit::UpdateDesktop => self.store_update_desktop(),
             Hit::TabsLeft | Hit::TabsRight => {
                 if let Some(s) = self.store.as_mut() {
                     s.scroll_tabs(if hit == Hit::TabsLeft { -1 } else { 1 });
