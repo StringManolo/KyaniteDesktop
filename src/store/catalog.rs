@@ -371,7 +371,7 @@ pub static ENTRIES: &[Entry] = &[
         arches: &[],
         steps: &[
             Step::Update,
-            Step::Install(&["chromium", "tor", "curl", "tar", "gzip"]),
+            Step::Install(&["chromium", "tor", "curl", "tar", "gzip", "procps"]),
             Step::GtkFixup,
             // The agent turns newlines into spaces, so run the script from a file.
             Step::Write {

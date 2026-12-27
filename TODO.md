@@ -27,6 +27,8 @@
 
 - Add a 'shop/package manager' to install directly using the GUI without using terminal. (To help Microsoft Windows users)
 
+- Remove debian bookmarks from Chromium
+
 #### Termux scripts:
 
 termux-x11 :1 -ac &
@@ -35,3 +37,6 @@ socat TCP-LISTEN:6001,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:"$TMPDIR/.X11-u
 
 #### Visuals
 - Swap default mouse. Allow transparency on xterm, set wallpaper, window name, background default color, etc
+
+#### Performance
+- Allow to download special tools like gcc/g++/rustc/llama.cpp/stablediffusion/etc outside of proot for extra performance.  
