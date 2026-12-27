@@ -18,8 +18,7 @@ li a:hover,li a:focus-visible{background:var(--bg)}b{min-width:150px}span,p{colo
 </style>
 <main><h1>Welcome to Kyanite</h1><p>Your apps and guides, one click away.</p>
 <form action="https://duckduckgo.com/"><input name="q" aria-label="Search the web" placeholder="Search the web"></form>
-<h2>Apps</h2><ul>
-<li><a href="https://stringmanolo.github.io/KyaniteChat/"><b>Kyanite Chat</b><span>Peer-to-peer encrypted chat.</span></a></li></ul>
+<h2>Apps</h2><p>Open Kyanite Chat from the desktop menu.</p>
 <h2>Documentation</h2><ul>
 <li><a href="https://github.com/stringmanolo/kyanitedesktop#readme"><b>Desktop guide</b><span>Commands and components</span></a></li>
 <li><a href="https://github.com/stringmanolo/kyanitedesktop/blob/HEAD/docs/ANDROID.md"><b>Android</b><span>Running Kyanite on Android</span></a></li>
@@ -33,21 +32,35 @@ J
 P=/etc/firefox-esr/policies/policies.json
 if [ -e $P ]; then echo "Kept existing $P"; else
 echo "{\"policies\":{\"Homepage\":{\"URL\":\"$URL\",\"StartPage\":\"homepage\"}}}" > $P; fi
-# Onion chat: the chat's own files plus kyanite-onion, both downloaded here. Without them
-# (no network, other CPU) kyanite-chat still opens the web version.
+# The chat only runs from this device: its own files plus kyanite-onion, both downloaded
+# here. If they cannot be downloaded the install (or update) fails; there is no web version.
 case "$(uname -m)" in
-  aarch64|arm64) A=aarch64;; arm*) A=armv7;; x86_64) A=x86_64;; *) A=none;;
+  aarch64|arm64) A=aarch64;; arm*) A=armv7;; x86_64) A=x86_64;;
+  *) echo "Kyanite Chat: no kyanite-onion for $(uname -m)" >&2; exit 1;;
 esac
-T=$(mktemp -d); APP=/usr/local/share/kyanite-chat
-if curl -fsSL -o "$T/onion" "https://github.com/StringManolo/KyaniteDesktop/releases/download/store-onion/kyanite-onion-$A" &&
-   curl -fsSL -o "$T/app.tar.gz" https://github.com/StringManolo/KyaniteChat/archive/refs/heads/main.tar.gz &&
-   mkdir "$T/app" && tar -xzf "$T/app.tar.gz" -C "$T/app" --strip-components=1; then
-  cp "$T/onion" /usr/local/bin/kyanite-onion && chmod 755 /usr/local/bin/kyanite-onion
-  rm -rf "$APP" && mkdir -p /usr/local/share && cp -r "$T/app" "$APP" && chmod -R a+rX "$APP"
-else
-  echo "Onion chat not installed (download failed): Kyanite Chat will use the web version"
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+APP=/usr/local/share/kyanite-chat
+REPO=https://github.com/StringManolo/KyaniteChat
+# The same request git makes to list branches.
+SHA=$(curl -fsSL --retry 3 "$REPO.git/info/refs?service=git-upload-pack" | grep -a -om1 '[0-9a-f]\{40\} refs/heads/main' | cut -d' ' -f1 || true)
+V=$(printf %.7s "${SHA:-main}")
+curl -fsSL --retry 3 -o "$T/onion" "https://github.com/StringManolo/KyaniteDesktop/releases/download/store-onion/kyanite-onion-$A"
+NEW=1
+if [ -n "$SHA" ] && [ -f "$APP/index.html" ] && [ "$(cat "$APP/.commit" 2>/dev/null)" = "$V" ]; then NEW=; fi
+if [ -n "$NEW" ]; then
+  curl -fsSL --retry 3 -o "$T/app.tar.gz" "$REPO/archive/${SHA:-refs/heads/main}.tar.gz"
+  mkdir "$T/app" && tar -xzf "$T/app.tar.gz" -C "$T/app" --strip-components=1
+  [ -f "$T/app/index.html" ]
+  echo "$V" > "$T/app/.commit"
 fi
-rm -rf "$T"
+# Everything is here: stop what still runs the old version, then replace it.
+pkill -x kyanite-onion || true
+pkill -f -- 'user-data-dir=.*/kyanite-chat .*--headless' || true
+cp "$T/onion" /usr/local/bin/kyanite-onion.new && chmod 755 /usr/local/bin/kyanite-onion.new
+mv -f /usr/local/bin/kyanite-onion.new /usr/local/bin/kyanite-onion
+if [ -n "$NEW" ]; then
+  mkdir -p /usr/local/share && rm -rf "$APP" && cp -r "$T/app" "$APP" && chmod -R a+rX "$APP"
+fi
 cat > /usr/local/bin/kyanite-chat <<'L'
 #!/bin/sh
 # kyanite-chat [--background on|off]
@@ -63,11 +76,11 @@ esac
 stop_bg
 tor --RunAsDaemon 1 >/dev/null 2>&1
 run(){ chromium --no-sandbox --disable-gpu --user-data-dir="$P" --proxy-server=socks5://127.0.0.1:9050 --force-webrtc-ip-handling-policy=disable_non_proxied_udp --webrtc-ip-handling-policy=disable_non_proxied_udp "$@"; }
-URL=https://stringmanolo.github.io/KyaniteChat/
 # With no window open, drop the cached copy so an updated app shows at once.
 [ -L "$P/SingletonLock" ] || rm -rf "$P/Default/Service Worker"
-# Served from this phone by kyanite-onion when installed: Max Security rooms then use no TURN.
+# Always served from this device by kyanite-onion, never from the web.
 APP=/usr/local/share/kyanite-chat
+URL=
 if command -v kyanite-onion >/dev/null && [ -f "$APP/index.html" ]; then
   # Reuse it only if it runs and its address is known; an orphan is replaced.
   if ! pgrep -x kyanite-onion >/dev/null || [ ! -s "$P.onion.url" ]; then
@@ -75,8 +88,13 @@ if command -v kyanite-onion >/dev/null && [ -f "$APP/index.html" ]; then
     (umask 077; kyanite-onion --app "$APP" --data "$P.onion" >"$P.onion.url" 2>"$P.onion.log" &)
     for i in 1 2 3 4 5; do [ -s "$P.onion.url" ] && break; sleep 1; done
   fi
-  ONION=$(head -n1 "$P.onion.url" 2>/dev/null)
-  [ -n "$ONION" ] && URL=$ONION
+  URL=$(head -n1 "$P.onion.url" 2>/dev/null)
+fi
+if [ -z "$URL" ]; then
+  echo "<title>Kyanite Chat</title><h1>Kyanite Chat could not start</h1><p>Press Update in the Kyanite Store and open it again. Details: $P.onion.log</p>" >"$P.error.html"
+  echo "Kyanite Chat could not start, see $P.onion.log" >&2
+  run --app="file://$P.error.html"
+  exit 1
 fi
 run --app=$URL
 # A lock means another window is still open.

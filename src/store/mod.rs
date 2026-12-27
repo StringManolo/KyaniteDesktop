@@ -363,12 +363,12 @@ impl Store {
     }
 
     /// Apps that "Update all" installs again after upgrading the packages: the
-    /// outdated ones, and the browser (it only downloads a new release).
+    /// outdated ones, plus the browser and the chat (they only download what is new).
     pub fn to_refresh(&self) -> Vec<usize> {
         (0..ENTRIES.len())
             .filter(|&i| {
                 let st = &self.status[i];
-                st.desktop.is_some() && (st.outdated || ENTRIES[i].id == "kyanite-browser")
+                st.desktop.is_some() && (st.outdated || ["kyanite-browser", "kyanite-chat"].contains(&ENTRIES[i].id))
             })
             .filter(|&i| ENTRIES[i].available(self.backend).is_ok())
             .collect()

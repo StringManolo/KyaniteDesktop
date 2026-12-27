@@ -365,10 +365,10 @@ pub static ENTRIES: &[Entry] = &[
         summary: "Peer-to-peer encrypted chat.",
         category: "Internet",
         desktop: "kyanite-chat.desktop",
-        package: "chromium",
-        version_hint: "",
+        package: "",
+        version_hint: "latest",
         backends: BOTH,
-        arches: &[],
+        arches: &["x86_64", "aarch64", "arm"],
         steps: &[
             Step::Update,
             Step::Install(&["chromium", "tor", "curl", "tar", "gzip", "procps"]),
@@ -380,6 +380,12 @@ pub static ENTRIES: &[Entry] = &[
                 only_root: false,
             },
             Step::RunRoot(&["sh", "-c", "sh ~/.cache/kyanite-home.sh"]),
+            // The commit of the chat that was installed, shown as its version.
+            Step::Run(&[
+                "sh",
+                "-c",
+                "mkdir -p ~/.local/share/kyanite-store/versions && cp /usr/local/share/kyanite-chat/.commit ~/.local/share/kyanite-store/versions/kyanite-chat",
+            ]),
             Step::Write {
                 path: "~/.local/share/applications/chromium.desktop",
                 content: CHROMIUM_DESKTOP,
