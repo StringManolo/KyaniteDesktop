@@ -122,7 +122,8 @@ fn wait_for_wm(conn: &RustConnection, root: u32, secs: u64) -> bool {
 }
 
 /// RESOURCE_MANAGER: replace our keys, keep everything else (xrdb -merge).
-fn set_resources(conn: &RustConnection, root: u32) {
+fn set_resources(conn: &RustConnection, root: u32, cfg: &Config) {
+    let xres = openbox::xres(cfg);
     let old = conn
         .get_property(false, root, AtomEnum::RESOURCE_MANAGER, AtomEnum::STRING, 0, 65536)
         .ok()
@@ -132,13 +133,13 @@ fn set_resources(conn: &RustConnection, root: u32) {
     let mut out = String::new();
     for line in old.lines() {
         let key = line.split(':').next().unwrap_or("").trim();
-        if openbox::XRES.iter().any(|(k, _)| *k == key) || line.trim().is_empty() {
+        if xres.iter().any(|(k, _)| *k == key) || line.trim().is_empty() {
             continue;
         }
         out.push_str(line);
         out.push('\n');
     }
-    for (k, v) in openbox::XRES.iter() {
+    for (k, v) in xres.iter() {
         out.push_str(&format!("{}: {}\n", k, v));
     }
     let _ = conn.change_property8(
@@ -321,7 +322,7 @@ pub fn run(cfg: Config) -> Result<(), Box<dyn Error>> {
     let root = conn.setup().roots[sn].root;
 
     openbox::write_config(&cfg);
-    set_resources(&conn, root);
+    set_resources(&conn, root, &cfg);
     set_root_cursor(&conn, root);
 
     let (stx, srx) = mpsc::channel::<SessionMsg>();
@@ -387,7 +388,7 @@ pub fn run(cfg: Config) -> Result<(), Box<dyn Error>> {
         match srx.recv() {
             Ok(SessionMsg::Reload) => {
                 openbox::write_config(&cfg);
-                set_resources(&conn, root);
+                set_resources(&conn, root, &cfg);
                 reconfigure_openbox(&cfg);
                 let _ = wall_tx.send(WallMsg::Rescan);
                 klog!("[Desktop] reloaded");

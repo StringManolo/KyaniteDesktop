@@ -71,19 +71,48 @@ osd.bg.color: #202B35
 osd.label.text.color: #E8F7FA
 ";
 
-/// xterm look (set through RESOURCE_MANAGER, no xrdb needed).
-pub const XRES: [(&str, &str); 10] = [
-    ("XTerm*faceName", "Monospace"),
-    ("XTerm*faceSize", "10"),
-    ("XTerm*background", "#17232D"),
-    ("XTerm*foreground", "#E8F7FA"),
-    ("XTerm*cursorColor", "#55D6E8"),
-    ("XTerm*scrollBar", "false"),
-    ("XTerm*saveLines", "10000"),
-    ("XTerm*selectToClipboard", "true"),
-    ("XTerm*metaSendsEscape", "true"),
-    ("XTerm*utf8", "1"),
-];
+/// Terminal look (set through RESOURCE_MANAGER, no xrdb needed).
+pub fn xres(cfg: &Config) -> Vec<(&'static str, String)> {
+    let color = cfg.terminal_color.clone();
+    let opacity = cfg.terminal_opacity.min(100);
+    // urxvt pseudo-transparency: shading darkens the wallpaper, the tint colours it (white = none).
+    let tint = if color.eq_ignore_ascii_case("#000000") { "#ffffff".to_string() } else { color.clone() };
+    let fixed = [
+        ("XTerm*title", "Terminal"),
+        ("XTerm*allowTitleOps", "false"),
+        ("XTerm*faceName", "Monospace"),
+        ("XTerm*faceSize", "10"),
+        ("XTerm*foreground", "#E8F7FA"),
+        ("XTerm*cursorColor", "#55D6E8"),
+        ("XTerm*scrollBar", "false"),
+        ("XTerm*saveLines", "10000"),
+        ("XTerm*selectToClipboard", "true"),
+        ("XTerm*metaSendsEscape", "true"),
+        ("XTerm*utf8", "1"),
+        ("XTerm*VT100.translations", "#override Ctrl Shift <Key>V: insert-selection(CLIPBOARD) \\n Shift <Key>Insert: insert-selection(CLIPBOARD) \\n Ctrl <Key>Insert: copy-selection(CLIPBOARD)"),
+        ("URxvt*title", "Terminal"),
+        ("URxvt*font", "xft:Monospace:size=10"),
+        ("URxvt*foreground", "#E8F7FA"),
+        ("URxvt*cursorColor", "#55D6E8"),
+        ("URxvt*scrollBar", "false"),
+        ("URxvt*saveLines", "10000"),
+        ("URxvt*perl-ext-common", "default,kyanite-clip"),
+        ("URxvt*keysym.Control-Shift-V", "eval:paste_clipboard"),
+        ("URxvt*keysym.Shift-Insert", "eval:paste_clipboard"),
+        ("URxvt*keysym.Control-Insert", "eval:selection_to_clipboard"),
+        ("URxvt*keysym.Control-Shift-A", "kyanite-clip:all"),
+        ("URxvt*iso14755", "false"),
+        ("URxvt*iso14755_52", "false"),
+    ];
+    let mut out: Vec<(&'static str, String)> =
+        fixed.iter().map(|(k, v)| (*k, v.to_string())).collect();
+    out.push(("XTerm*background", color.clone()));
+    out.push(("URxvt*background", color));
+    out.push(("URxvt*transparent", (opacity < 100).to_string()));
+    out.push(("URxvt*shading", (100 - opacity).to_string()));
+    out.push(("URxvt*tintColor", tint));
+    out
+}
 
 const RC: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
 <!-- kyanite-generated: put your own file in ~/.config/kyanite/openbox-rc.xml to override -->

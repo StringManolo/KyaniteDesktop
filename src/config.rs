@@ -76,6 +76,8 @@ pub struct Config {
     pub start_panel: bool,
     pub start_terminal: bool,
     pub terminal: String,
+    pub terminal_color: String,
+    pub terminal_opacity: u32,
     pub openbox: String,
     pub file_manager: String,
     pub auto_install: bool,
@@ -139,6 +141,8 @@ impl Config {
             start_panel: true,
             start_terminal: true,
             terminal: "xterm".to_string(),
+            terminal_color: "#000000".to_string(),
+            terminal_opacity: 75,
             openbox: "openbox".to_string(),
             file_manager: String::new(),
             auto_install: true,
@@ -183,6 +187,16 @@ impl Config {
                 self.start_terminal = parse_bool(v).unwrap_or(self.start_terminal)
             }
             "terminal" => self.terminal = v.to_string(),
+            "terminal_color" => {
+                if v.len() == 7 && v.starts_with('#') && v[1..].chars().all(|c| c.is_ascii_hexdigit()) {
+                    self.terminal_color = v.to_string();
+                }
+            }
+            "terminal_opacity" => {
+                if let Ok(n) = v.parse::<u32>() {
+                    self.terminal_opacity = n.min(100);
+                }
+            }
             "openbox" => self.openbox = v.to_string(),
             "file_manager" => self.file_manager = v.to_string(),
             "auto_install" => self.auto_install = parse_bool(v).unwrap_or(self.auto_install),
