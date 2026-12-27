@@ -191,6 +191,15 @@ fn peer(st: &State, s: &TcpStream) -> io::Result<()> {
     }
 }
 
+/// True once the other end closed: a reloaded page leaves its long poll behind.
+fn gone(s: &TcpStream) -> bool {
+    if s.set_nonblocking(true).is_err() {
+        return true;
+    }
+    let closed = matches!(s.peek(&mut [0]), Ok(0));
+    closed || s.set_nonblocking(false).is_err()
+}
+
 fn local(st: &State, s: &TcpStream) -> io::Result<()> {
     let req = read_request(s)?;
     // Refuse other Host names (DNS rebinding).
@@ -218,6 +227,11 @@ fn local(st: &State, s: &TcpStream) -> io::Result<()> {
             ("GET", "inbox") => {
                 let q = st.inbox.lock().unwrap();
                 let (mut q, _) = st.ready.wait_timeout_while(q, Duration::from_secs(25), |q| q.is_empty()).unwrap();
+                // Never hand a message to a request nobody reads: leave it for the next one.
+                if gone(s) {
+                    st.ready.notify_one();
+                    return Ok(());
+                }
                 match q.pop_front() {
                     Some((from, body)) => {
                         drop(q);
