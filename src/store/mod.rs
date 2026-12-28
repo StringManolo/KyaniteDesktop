@@ -5,6 +5,7 @@
 
 pub mod catalog;
 pub mod installer;
+mod skin;
 pub mod sizes;
 
 use std::collections::{HashMap, HashSet};
@@ -14,6 +15,8 @@ use std::sync::{Arc, Mutex};
 use crate::apps;
 use crate::draw::{Canvas, Text};
 use crate::icons::Icons;
+use crate::logo::Logo;
+use skin::Skin;
 use crate::theme::Theme;
 use catalog::{Backend, Entry, CATEGORIES, ENTRIES};
 use installer::State;
@@ -25,15 +28,10 @@ const UPDATE_READY: &str = "~/.cache/kyanite-desktop/update-ready";
 /// Exit status that asks KyaniteAndroid to restart the desktop with it.
 pub const RESTART_FOR_UPDATE: i32 = 42;
 
-// The Store has its own colours, whatever the desktop theme.
-const BG: u32 = 0x17181B;
-const CARD: u32 = 0x202227;
-const FIELD: u32 = 0x2B2E35;
-const FG: u32 = 0xF1F2F4;
-const DIM: u32 = 0x989DA8;
-const BLUE: u32 = 0x2F7CF6;
-const LINK: u32 = 0x77AEFF;
-const ERROR: u32 = 0xF08273;
+/// The window colour of the theme called `name`, to paint before the first frame.
+pub fn background(name: &str) -> u32 {
+    Skin::by_name(name).bg
+}
 
 /// How a pill button looks.
 #[derive(Clone, Copy)]
@@ -136,6 +134,10 @@ pub struct Store {
     sb_h: i32,
     /// Columns of the list: 1 in a narrow (portrait) window, else 2.
     cols: usize,
+    /// Colours, from the `theme` setting.
+    pub skin: Skin,
+    /// The K for the themes that carry it.
+    emblem: Option<Logo>,
     /// Installed app whose other actions are open.
     pub more: Option<usize>,
     row_h: i32,
@@ -210,6 +212,8 @@ impl Store {
             tb_h: ((34.0 * scale).round() as i32).max(22),
             sb_h: ((36.0 * scale).round() as i32).max(24),
             cols: 2,
+            skin: Skin::by_name(""),
+            emblem: None,
             more: None,
             row_h: ((74.0 * scale).round() as i32).max(52),
             pad: ((10.0 * scale).round() as i32).max(4),
@@ -515,11 +519,11 @@ impl Store {
     fn pill(&mut self, text: &mut Text, r: Rect, label: &str, hit: Hit, look: Look) {
         let (x, y, w, h) = r;
         let (fill, fg) = match look {
-            Look::Strong => (BLUE, 0xFFFFFF),
-            Look::Get => (FIELD, LINK),
-            Look::Plain => (FIELD, FG),
+            Look::Strong => (self.skin.accent, self.skin.on_accent),
+            Look::Get => (self.skin.field, self.skin.link),
+            Look::Plain => (self.skin.field, self.skin.fg),
         };
-        let fill = if self.hover == Some(hit) { mix(fill, 0xFFFFFF, 0.12) } else { fill };
+        let fill = if self.hover == Some(hit) { self.skin.hovered(fill) } else { fill };
         self.cv.round(x, y, w, h, h / 2, fill);
         let s = text.fit(label, w - 8);
         let lx = x + (w - text.measure(&s)) / 2;
@@ -529,13 +533,13 @@ impl Store {
     }
 
     pub fn render(&mut self, th: &Theme, text: &mut Text, jobs: &HashMap<&'static str, State>) {
-        let _ = th; // the Store keeps its own colours
+        let _ = th; // the Store has its own themes (see skin.rs)
         self.layout();
         self.clamp_scroll();
         let (w, h) = (self.w, self.h);
         let pad = self.pad;
         self.hits.clear();
-        self.cv.rect(0, 0, w, h, BG);
+        self.cv.rect(0, 0, w, h, self.skin.bg);
 
         // ---- list ----
         let max = self.max_scroll();
@@ -563,7 +567,7 @@ impl Store {
                         }
                         let t = text.fit(&title, room);
                         let base = text.baseline(y + bh - ph - gap / 2, ph);
-                        text.draw(&mut self.cv, pad + pad / 2, base, &t, DIM);
+                        text.draw(&mut self.cv, pad + pad / 2, base, &t, self.skin.dim);
                     }
                     Block::Apps(apps) => {
                         let cols = self.cols as i32;
@@ -587,7 +591,7 @@ impl Store {
             let msg = text.fit(&msg, w - 2 * pad);
             let tw = text.measure(&msg);
             let base = text.baseline(self.head() + self.row_h, self.row_h / 2);
-            text.draw(&mut self.cv, (w - tw) / 2, base, &msg, DIM);
+            text.draw(&mut self.cv, (w - tw) / 2, base, &msg, self.skin.dim);
         }
 
         // scroll bar: a thin handle in a wide area a finger can grab
@@ -601,7 +605,7 @@ impl Store {
             self.thumb = (bar_y, bar_h);
             let active = self.drag.is_some() || self.hover == Some(Hit::Thumb);
             let tw = self.px(if active { 7.0 } else { 5.0 }).max(3);
-            let color = if active { DIM } else { mix(BG, DIM, 0.45) };
+            let color = if active { self.skin.dim } else { mix(self.skin.bg, self.skin.dim, 0.45) };
             self.cv.round(w - sbw + (sbw - tw) / 2, bar_y + 2, tw, bar_h - 4, tw / 2, color);
             self.hits.push(((w - sbw, top, sbw, bar_y - top), Hit::Track(true)));
             self.hits.push(((w - sbw, bar_y + bar_h, sbw, h - bar_y - bar_h), Hit::Track(false)));
@@ -614,7 +618,7 @@ impl Store {
     fn draw_notice(&mut self, text: &mut Text, r: Rect) {
         let (x, y, w, h) = r;
         let pad = self.pad;
-        self.cv.round(x, y, w, h, self.px(14.0), mix(CARD, BLUE, 0.22));
+        self.cv.round(x, y, w, h, self.px(14.0), mix(self.skin.card, self.skin.accent, 0.22));
         let label = if self.confirm_desktop { "Confirm" } else { "Update desktop" };
         let bw = text.measure(label) + 3 * pad;
         let ph = self.px(32.0);
@@ -625,42 +629,63 @@ impl Store {
         } else {
             ("New version ready", "Kyanite Desktop")
         };
-        for (dy, s, col) in [(h / 2 - self.px(20.0), a, FG), (h / 2, b, DIM)] {
+        for (dy, s, col) in [(h / 2 - self.px(20.0), a, self.skin.fg), (h / 2, b, self.skin.dim)] {
             let s = text.fit(s, room);
             let base = text.baseline(y + dy, self.px(20.0));
             text.draw(&mut self.cv, x + pad + pad / 2, base, &s, col);
         }
     }
 
+    /// Switch to the theme called `name` (Dojo if there is no such theme).
+    pub fn set_theme(&mut self, name: &str) {
+        self.skin = Skin::by_name(name);
+        self.emblem = self.skin.emblem(self.px(18.0).max(12) as usize);
+        self.dirty = true;
+    }
+
     fn draw_toolbar(&mut self, text: &mut Text) {
         let w = self.w;
         let pad = self.pad;
-        self.cv.rect(0, 0, w, self.head(), BG);
+        self.cv.rect(0, 0, w, self.head(), self.skin.bg);
 
         // ---- search ----
         let bh = self.px(36.0).min(self.sb_h - 4);
         let (bx, by, bw) = (pad, (self.sb_h - bh) / 2 + 2, w - 2 * pad);
-        self.cv.round(bx, by, bw, bh, bh / 2, CARD);
+        self.cv.round(bx, by, bw, bh, bh / 2, self.skin.card);
+        if let Some(line) = self.skin.line {
+            self.cv.rect(0, 0, w, self.px(2.0).max(1), line);
+        }
+        // the theme's emblem, while there is nothing typed over it
+        if self.query.is_empty() {
+            let (cx, cy) = (bx + bw - self.px(40.0), by + bh / 2);
+            match &self.emblem {
+                Some(k) => k.blit(&mut self.cv, cx - k.w as i32 / 2, cy - k.h as i32 / 2),
+                None => {
+                    let h = self.px(16.0).max(10);
+                    self.skin.draw_mark(&mut self.cv, cx, cy, h, self.skin.card);
+                }
+            }
+        }
         // magnifier
         let (cx, cy, r) = (bx + bh / 2 + 2, by + bh / 2 - 1, self.px(5.0).max(3));
-        self.cv.round(cx - r, cy - r, 2 * r + 1, 2 * r + 1, r, DIM);
+        self.cv.round(cx - r, cy - r, 2 * r + 1, 2 * r + 1, r, self.skin.dim);
         let t = self.px(2.0).max(1);
-        self.cv.round(cx - r + t, cy - r + t, 2 * (r - t) + 1, 2 * (r - t) + 1, r - t, CARD);
+        self.cv.round(cx - r + t, cy - r + t, 2 * (r - t) + 1, 2 * (r - t) + 1, r - t, self.skin.card);
         for i in 0..r {
-            self.cv.rect(cx + r * 2 / 3 + i, cy + r * 2 / 3 + i, t, t, DIM);
+            self.cv.rect(cx + r * 2 / 3 + i, cy + r * 2 / 3 + i, t, t, self.skin.dim);
         }
         let tx = cx + r + pad;
         let base = text.baseline(by, bh);
         if self.query.is_empty() {
             let hint = text.fit("Search apps", bx + bw - tx - pad);
-            text.draw(&mut self.cv, tx, base, &hint, DIM);
+            text.draw(&mut self.cv, tx, base, &hint, self.skin.dim);
         } else {
             let q = text.fit(&self.query, bx + bw - tx - bh - pad);
-            text.draw(&mut self.cv, tx, base, &q, FG);
+            text.draw(&mut self.cv, tx, base, &q, self.skin.fg);
             let caret = tx + text.measure(&q) + 1;
-            self.cv.rect(caret, by + 8, 2, bh - 16, BLUE);
+            self.cv.rect(caret, by + 8, 2, bh - 16, self.skin.accent);
             let xw = text.measure("x");
-            let col = if self.hover == Some(Hit::ClearSearch) { FG } else { DIM };
+            let col = if self.hover == Some(Hit::ClearSearch) { self.skin.fg } else { self.skin.dim };
             text.draw(&mut self.cv, bx + bw - bh / 2 - xw / 2, base, "x", col);
             self.hits.push(((bx + bw - bh, by, bh, bh), Hit::ClearSearch));
         }
@@ -692,10 +717,10 @@ impl Store {
             let sel = self.cat == i;
             let hov = self.hover == Some(Hit::Tab(i));
             if sel || hov {
-                self.cv.round(x, y, cw, ch, ch / 2, if sel { FG } else { CARD });
+                self.cv.round(x, y, cw, ch, ch / 2, if sel { self.skin.accent } else { self.skin.card });
             }
             let tw = text.measure(label);
-            text.draw(&mut self.cv, x + (cw - tw) / 2, base, label, if sel { BG } else { DIM });
+            text.draw(&mut self.cv, x + (cw - tw) / 2, base, label, if sel { self.skin.on_accent } else { self.skin.dim });
             // only the part that is in view can be clicked
             let lo = if self.tab_off > 0 { edge } else { left };
             let hi = if self.tab_off < max_off { w - edge } else { right };
@@ -706,8 +731,8 @@ impl Store {
             x += cw + gap;
         }
         // cover what the scrolled chips drew outside their area
-        self.cv.rect(0, y, left, ch, BG);
-        self.cv.rect(right, y, w - right, ch, BG);
+        self.cv.rect(0, y, left, ch, self.skin.bg);
+        self.cv.rect(right, y, w - right, ch, self.skin.bg);
         if overflow {
             for (ax, label, hit, enabled) in [
                 (2, "<", Hit::TabsLeft, self.tab_off > 0),
@@ -717,10 +742,10 @@ impl Store {
                     continue;
                 }
                 let cover = if ax < w / 2 { 0 } else { w - edge };
-                self.cv.rect(cover, y, edge, ch, BG);
-                self.cv.round(ax, y, aw, ch, ch / 2, if self.hover == Some(hit) { FIELD } else { CARD });
+                self.cv.rect(cover, y, edge, ch, self.skin.bg);
+                self.cv.round(ax, y, aw, ch, ch / 2, if self.hover == Some(hit) { self.skin.field } else { self.skin.card });
                 let tw = text.measure(label);
-                text.draw(&mut self.cv, ax + (aw - tw) / 2, base, label, FG);
+                text.draw(&mut self.cv, ax + (aw - tw) / 2, base, label, self.skin.fg);
                 self.hits.push(((ax, y, aw, ch), hit));
             }
         }
@@ -736,7 +761,7 @@ impl Store {
         let open = self.more == Some(ei);
         // height of the part that is always there
         let main = self.row_h - self.px(8.0);
-        self.cv.round(x, y, w, h, self.px(14.0), CARD);
+        self.cv.round(x, y, w, h, self.px(14.0), self.skin.card);
 
         let ic = self.icon_px;
         let logo = if e.icon.is_empty() {
@@ -758,18 +783,18 @@ impl Store {
             Some(mb) if !installed => format!("{} \u{b7} {}", sizes::label(mb), e.summary),
             _ => e.summary.to_string(),
         };
-        let mut color = DIM;
+        let mut color = self.skin.dim;
 
         match job {
             Some(State::Running { step, total, label }) => {
                 line = format!("{} ({}/{})", label, step + 1, total);
-                color = LINK;
+                color = self.skin.link;
                 self.pill(text, (bx, py, bw, ph), "Cancel", Hit::Cancel(ei), Look::Plain);
                 // progress along the bottom of the card
                 let (lx, lw, t) = (x + pad, w - 2 * pad, self.px(3.0).max(2));
                 let done = lw * (*step as i32 + 1) / (*total as i32).max(1);
-                self.cv.round(lx, y + main - t - 3, lw, t, t / 2, FIELD);
-                self.cv.round(lx, y + main - t - 3, done, t, t / 2, BLUE);
+                self.cv.round(lx, y + main - t - 3, lw, t, t / 2, self.skin.field);
+                self.cv.round(lx, y + main - t - 3, done, t, t / 2, self.skin.accent);
             }
             Some(State::Waiting(m)) => {
                 line = m.clone();
@@ -778,7 +803,7 @@ impl Store {
             _ => {
                 if let Some(State::Failed(msg)) = job {
                     line = msg.clone();
-                    color = ERROR;
+                    color = self.skin.error;
                 }
                 if installed {
                     if st.outdated && self.backend.is_some() {
@@ -789,18 +814,18 @@ impl Store {
                     // three dots
                     let mx = bx - ph - self.px(4.0);
                     if open || self.hover == Some(Hit::More(ei)) {
-                        self.cv.round(mx, py, ph, ph, ph / 2, FIELD);
+                        self.cv.round(mx, py, ph, ph, ph / 2, self.skin.field);
                     }
                     let d = self.px(4.0).max(3);
                     for k in -1..=1 {
-                        self.cv.round(mx + ph / 2 - d / 2 + k * (d + 2), py + ph / 2 - d / 2, d, d, d / 2, DIM);
+                        self.cv.round(mx + ph / 2 - d / 2 + k * (d + 2), py + ph / 2 - d / 2, d, d, d / 2, self.skin.dim);
                     }
                     self.hits.push(((mx, py, ph, ph), Hit::More(ei)));
                     text_right = mx;
                 } else {
                     match e.available(self.backend) {
                         Ok(()) => {
-                            let label = if color == ERROR { "Retry" } else { "Install" };
+                            let label = if color == self.skin.error { "Retry" } else { "Install" };
                             self.pill(text, (bx, py, bw, ph), label, Hit::Install(ei), Look::Get);
                         }
                         Err(why) => {
@@ -818,11 +843,11 @@ impl Store {
         let top = y + main / 2 - lh;
         let name = text.fit(e.name, avail);
         let base = text.baseline(top, lh);
-        text.draw(&mut self.cv, tx, base, &name, FG);
+        text.draw(&mut self.cv, tx, base, &name, self.skin.fg);
         let ver = st.version.clone().unwrap_or_default();
         let nw = text.measure(&name) + pad;
         if !ver.is_empty() && nw + text.measure(&ver) <= avail {
-            text.draw(&mut self.cv, tx + nw, base, &ver, mix(DIM, BG, 0.3));
+            text.draw(&mut self.cv, tx + nw, base, &ver, mix(self.skin.dim, self.skin.bg, 0.3));
         }
         let line = text.fit(&line, avail);
         let base = text.baseline(top + lh, lh);
@@ -1011,6 +1036,7 @@ mod shot {
         s.backend = Some(Backend::Apt);
         s.status[1] = Status { desktop: Some("x".into()), icon: String::new(), version: Some("1.96".into()), outdated: false };
         s.frame = 3;
+        s.set_theme(&std::env::var("SHOT_THEME").unwrap_or_default());
         let mut j = HashMap::new();
         j.insert("scite", State::Running { step: 1, total: 5, label: "Installing mawk scite xdg-utils".into() });
         j.insert("gimp", State::Failed("apt-get failed (exit 100): E: Unable to locate package gimp".into()));

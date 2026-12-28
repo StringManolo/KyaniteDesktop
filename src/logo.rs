@@ -18,6 +18,15 @@ impl Logo {
         Logo { w, h, rgb, alpha }
     }
 
+    /// The same shape filled with one colour.
+    pub fn painted(mut self, c: u32) -> Logo {
+        for (px, &a) in self.rgb.iter_mut().zip(&self.alpha) {
+            let ch = |sh: u32| ((c >> sh) & 0xFF) * a as u32 / 255;
+            *px = (ch(16) << 16) | (ch(8) << 8) | ch(0);
+        }
+        self
+    }
+
     pub fn blit(&self, cv: &mut Canvas, x: i32, y: i32) {
         cv.blit_premul(x, y, self.w, self.h, &self.rgb, &self.alpha);
     }

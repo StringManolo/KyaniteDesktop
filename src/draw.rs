@@ -75,6 +75,40 @@ impl Canvas {
         }
     }
 
+    /// A smooth straight stroke `width` pixels thick, with round ends.
+    pub fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, c: u32) {
+        let r = width / 2.0;
+        let (dx, dy) = (x1 - x0, y1 - y0);
+        let len2 = (dx * dx + dy * dy).max(1e-6);
+        for py in (y0.min(y1) - r - 1.0) as i32..=(y0.max(y1) + r + 1.0) as i32 {
+            for px in (x0.min(x1) - r - 1.0) as i32..=(x0.max(x1) + r + 1.0) as i32 {
+                let (fx, fy) = (px as f32 + 0.5 - x0, py as f32 + 0.5 - y0);
+                let t = ((fx * dx + fy * dy) / len2).clamp(0.0, 1.0);
+                let d = ((fx - t * dx).powi(2) + (fy - t * dy).powi(2)).sqrt();
+                let a = (r + 0.5 - d).clamp(0.0, 1.0);
+                self.blend(px, py, c, (a * 255.0) as u8);
+            }
+        }
+    }
+
+    /// Like `round`, with the colour chosen for each point (relative to x, y).
+    pub fn round_with(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, color: impl Fn(i32, i32) -> u32) {
+        let r = r.min(w / 2).min(h / 2).max(0);
+        for dy in 0..h.max(0) {
+            let cy = dy.min(h - 1 - dy);
+            for dx in 0..w.max(0) {
+                let cx = dx.min(w - 1 - dx);
+                let a = if cx < r && cy < r {
+                    let (fx, fy) = (r as f32 - cx as f32 - 0.5, r as f32 - cy as f32 - 0.5);
+                    (r as f32 + 0.5 - (fx * fx + fy * fy).sqrt()).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                self.blend(x + dx, y + dy, color(dx, dy), (a * 255.0) as u8);
+            }
+        }
+    }
+
     /// Draw an image whose colours are premultiplied by its alpha.
     pub fn blit_premul(&mut self, x: i32, y: i32, w: usize, h: usize, rgb: &[u32], alpha: &[u8]) {
         for yy in 0..h {

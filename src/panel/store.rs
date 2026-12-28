@@ -81,7 +81,7 @@ impl Panel {
         let want_h = if max_w < max_h { max_h } else { (520.0 * self.scale).round() as i32 };
         let h = want_h.min(max_h).max(160);
         let aux = CreateWindowAux::new()
-            .background_pixel(self.theme.menu_bg)
+            .background_pixel(crate::store::background(&self.cfg.theme))
             .event_mask(store_event_mask());
         let _ = self.conn.create_window(
             0,
@@ -111,7 +111,9 @@ impl Panel {
             &[self.atoms.WM_DELETE_WINDOW],
         );
         let _ = self.conn.create_gc(gc, win, &CreateGCAux::new());
-        self.store = Some(Store::new(win, gc, self.scale, w, h, self.cfg.desktop_icons));
+        let mut store = Store::new(win, gc, self.scale, w, h, self.cfg.desktop_icons);
+        store.set_theme(&self.cfg.theme);
+        self.store = Some(store);
         self.store_note_running();
         self.store_set_title();
         let _ = self.conn.map_window(win);
