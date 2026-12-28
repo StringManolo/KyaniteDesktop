@@ -127,10 +127,17 @@ generated one.
 
 ## Wallpapers
 
-`art/` holds the wallpapers. They are looked up in `wallpaper_dir`
+`art/` holds the wallpapers, one per theme, named after it (`washi.jpg`). When the
+theme changes, its wallpaper is shown and the slideshow is turned off. They are looked up in `wallpaper_dir`
 (default `~/Pictures/Wallpapers`) and in `/usr/share/kyanite-desktop/wallpapers`.
 Package them there. Only if none is found and `curl`/`wget` exist, the first
-8 `kyawallN.png` are downloaded from `wallpaper_url`.
+theme wallpapers are downloaded from `wallpaper_url`.
+
+## Themes
+
+`theme = NAME` in `~/.config/kyanite/desktop.conf` sets the panels, the menus, the
+Store and the wallpaper: `dojo` (default), `kyanite`, `panel`, `samurai`, `washi`,
+`sargadelos`, `cies`, `bandeira`, `meigas`.
 
 ## Android
 

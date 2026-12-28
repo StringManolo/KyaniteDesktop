@@ -1,5 +1,7 @@
 //! Colour themes. Colours are 0xRRGGBB.
 
+use crate::store::skin::Skin;
+
 #[derive(Clone, Copy)]
 pub struct Theme {
     // Top bar
@@ -35,9 +37,44 @@ pub struct Theme {
 
 impl Theme {
     pub fn by_name(name: &str) -> Theme {
-        match name {
+        let skin = Skin::by_name(name);
+        match skin.id {
             "kyanite" => Theme::kyanite(),
-            _ => Theme::dojo(),
+            "dojo" => Theme::dojo(),
+            _ => Theme::from_skin(&skin),
+        }
+    }
+
+    /// Panels and menus in the colours of the Store theme of the same name.
+    fn from_skin(s: &Skin) -> Theme {
+        let line = s.line.unwrap_or(s.field);
+        let low = mix(s.card, s.bg, 0.6);
+        Theme {
+            top_a: s.card,
+            top_b: low,
+            top_line: line,
+            top_fg: s.fg,
+            top_hover_a: s.field,
+            top_hover_b: mix(s.field, s.bg, 0.3),
+            top_hover_fg: s.fg,
+            accent: s.accent,
+            bot_a: s.card,
+            bot_b: low,
+            bot_line: line,
+            bot_fg: s.fg,
+            bot_fg_dim: s.dim,
+            btn_hover_a: s.field,
+            btn_hover_b: mix(s.field, s.card, 0.4),
+            btn_active_a: mix(s.card, s.accent, 0.36),
+            btn_active_b: mix(s.card, s.accent, 0.2),
+            btn_border: s.accent,
+            menu_bg: s.card,
+            menu_fg: s.fg,
+            menu_border: line,
+            menu_sep: s.field,
+            menu_hi_a: s.accent,
+            menu_hi_b: mix(s.accent, s.bg, 0.15),
+            menu_hi_fg: s.on_accent,
         }
     }
 
@@ -102,4 +139,12 @@ impl Theme {
             menu_hi_fg: 0xFFFFFF,
         }
     }
+}
+
+fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let ch = |sh: u32| {
+        let (x, y) = (((a >> sh) & 0xFF) as f32, ((b >> sh) & 0xFF) as f32);
+        ((x + (y - x) * t).round() as u32) << sh
+    };
+    ch(16) | ch(8) | ch(0)
 }

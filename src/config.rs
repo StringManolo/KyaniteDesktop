@@ -26,8 +26,8 @@ Commands:
 Options:
   --config FILE       configuration file
   --display D         X display (default: $DISPLAY or 127.0.0.1:1)
-  --theme NAME        dojo | kyanite (panels and Store); the Store also has:
-                      panel samurai washi sargadelos cies bandeira meigas
+  --theme NAME        dojo | kyanite | panel | samurai | washi | sargadelos
+                      | cies | bandeira | meigas
   --scale N           panel scale factor, 0.5 - 4.0
   --x11-socket PATH   connect to the X server through this unix socket
   --agent-socket PATH launch programs through the agent at this socket
@@ -164,7 +164,7 @@ impl Config {
             wallpaper_url:
                 "https://raw.githubusercontent.com/stringmanolo/KyaniteDesktop/main/art"
                     .to_string(),
-            wallpaper_remote_count: 8,
+            wallpaper_remote_count: 9,
             wp_auto: true,
             wp_interval: 300,
             wp_mode: Mode::Blur,

@@ -5,7 +5,7 @@
 
 pub mod catalog;
 pub mod installer;
-mod skin;
+pub mod skin;
 pub mod sizes;
 
 use std::collections::{HashMap, HashSet};

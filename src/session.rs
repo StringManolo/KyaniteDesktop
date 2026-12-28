@@ -355,8 +355,10 @@ pub fn run(cfg: Config) -> Result<(), Box<dyn Error>> {
 
     // Wallpapers + control socket.
     let status = Arc::new(Mutex::new(String::new()));
+    let mut wall_cfg = cfg.clone();
+    wallpaper::apply_theme(&mut wall_cfg);
     let wall_tx: Sender<WallMsg> =
-        wallpaper::spawn(cfg.clone(), Arc::clone(&status), stx.clone());
+        wallpaper::spawn(wall_cfg, Arc::clone(&status), stx.clone());
     ctl::serve(
         listener,
         cfg.clone(),

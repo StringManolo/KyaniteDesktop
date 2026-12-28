@@ -122,8 +122,11 @@ pub fn draw_cell(
         let tw = text.measure(&line);
         let x = ox + ((w - tw) / 2).max(0);
         let base = text.baseline(ly, st.line_h);
+        // an outline all round, so the label reads on light wallpapers too
         if let Some(sc) = shadow {
-            text.draw(cv, x + 1, base + 1, &line, sc);
+            for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1), (1, 1)] {
+                text.draw(cv, x + dx, base + dy, &line, sc);
+            }
         }
         text.draw(cv, x, base, &line, fg);
         ly += st.line_h;

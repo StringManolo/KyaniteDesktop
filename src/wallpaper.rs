@@ -19,6 +19,7 @@ use x11rb::wrapper::ConnectionExt as _;
 use crate::config::{Config, Mode};
 use crate::gfx;
 use crate::msg::SessionMsg;
+use crate::store::skin::{Skin, SKINS};
 use crate::util;
 use crate::xfmt::{self, Fmt};
 
@@ -77,6 +78,29 @@ pub fn list(cfg: &Config) -> String {
     out
 }
 
+/// When the theme changes, show its wallpaper (the file called like the theme,
+/// e.g. washi.jpg) and stop the slideshow. Done once per change, so whatever the
+/// user picks afterwards stays.
+pub fn apply_theme(cfg: &mut Config) {
+    apply_theme_in(cfg, &util::config_dir());
+}
+
+fn apply_theme_in(cfg: &mut Config, dir: &str) {
+    let theme = Skin::by_name(&cfg.theme).id;
+    let applied = format!("{}/theme.applied", dir);
+    if std::fs::read_to_string(&applied).map(|s| s.trim() == theme).unwrap_or(false) {
+        return;
+    }
+    // not there (yet): try again next time
+    let Some(i) = scan(cfg).iter().position(|p| p.file_stem().map_or(false, |n| n == theme)) else {
+        return;
+    };
+    cfg.wp_index = i;
+    cfg.wp_auto = false;
+    let _ = std::fs::create_dir_all(dir);
+    let _ = std::fs::write(&applied, format!("{}\n", theme));
+}
+
 /// Fallback for first run without bundled wallpapers: download with an
 /// external curl/wget when available. Returns true if something was fetched.
 fn download_missing(cfg: &Config) -> bool {
@@ -85,8 +109,8 @@ fn download_missing(cfg: &Config) -> bool {
         return false;
     }
     let mut got = false;
-    for n in 1..=cfg.wallpaper_remote_count {
-        let file = format!("kyawall{}.png", n);
+    for skin in SKINS.iter().take(cfg.wallpaper_remote_count as usize) {
+        let file = format!("{}.jpg", skin.id);
         let dest = format!("{}/{}", dir, file);
         if std::fs::metadata(&dest).map(|m| m.len() > 0).unwrap_or(false) {
             continue;
@@ -477,4 +501,36 @@ pub fn set_once(cfg: &Config, file: &str) -> Result<(), Box<dyn Error>> {
     conn.set_close_down_mode(CloseDown::RETAIN_PERMANENT)?;
     conn.flush()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_theme_picks_its_wallpaper_once() {
+        let dir = std::env::temp_dir().join(format!("kyanite-theme-{}", std::process::id()));
+        let walls = dir.join("walls");
+        std::fs::create_dir_all(&walls).unwrap();
+        for n in ["dojo.jpg", "washi.jpg"] {
+            std::fs::write(walls.join(n), b"x").unwrap();
+        }
+        let d = dir.to_string_lossy().into_owned();
+        let mut cfg = Config::defaults();
+        cfg.wallpaper_dir = walls.to_string_lossy().into_owned();
+        cfg.wallpaper_system_dir = String::new();
+        cfg.theme = "washi".into();
+        apply_theme_in(&mut cfg, &d);
+        assert_eq!((cfg.wp_index, cfg.wp_auto), (1, false));
+        // the same theme again leaves the user's choice alone
+        cfg.wp_index = 0;
+        cfg.wp_auto = true;
+        apply_theme_in(&mut cfg, &d);
+        assert_eq!((cfg.wp_index, cfg.wp_auto), (0, true));
+        // no picture for it yet: nothing changes and it is tried again later
+        cfg.theme = "meigas".into();
+        apply_theme_in(&mut cfg, &d);
+        assert_eq!((cfg.wp_index, cfg.wp_auto), (0, true));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
