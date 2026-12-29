@@ -75,7 +75,7 @@ case "$1 $2" in
 esac
 stop_bg
 tor --RunAsDaemon 1 >/dev/null 2>&1
-run(){ chromium --no-sandbox --disable-gpu --user-data-dir="$P" --proxy-server=socks5://127.0.0.1:9050 --force-webrtc-ip-handling-policy=disable_non_proxied_udp --webrtc-ip-handling-policy=disable_non_proxied_udp "$@"; }
+run(){ chromium --no-sandbox --disable-gpu --user-data-dir="$P" --proxy-server=socks5://127.0.0.1:9050 --force-webrtc-ip-handling-policy=disable_non_proxied_udp --webrtc-ip-handling-policy=disable_non_proxied_udp --host-resolver-rules="MAP * ~NOTFOUND , EXCLUDE 127.0.0.1" "$@"; }
 # With no window open, drop the cached copy so an updated app shows at once.
 [ -L "$P/SingletonLock" ] || rm -rf "$P/Default/Service Worker"
 # Always served from this device by kyanite-onion, never from the web.
