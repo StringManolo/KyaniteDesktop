@@ -1,6 +1,10 @@
 # KyaniteDesktop
 
-![screenshot](./kya_screenshot.jpg)
+![The nine themes of KyaniteDesktop](docs/screenshots/themes.jpg)
+
+<p align="center">
+  <img src="docs/screenshots/phone.jpg" width="80%" alt="Kyanite, washi, cies and meigas themes on an upright phone screen with KyaniteKeyboard">
+</p>
 
 The Kyanite desktop in **one static binary** written in Rust: Openbox session
 manager, wallpaper manager and panel. No shell, no ImageMagick, no
