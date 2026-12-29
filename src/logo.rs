@@ -69,6 +69,21 @@ pub fn from_png(bytes: &[u8], height: usize) -> Option<Logo> {
         }
     };
 
+    Some(scaled(sw, sh, height, get))
+}
+
+/// Straight ARGB pixels (as in `_NET_WM_ICON`) scaled to `height`.
+pub fn from_argb(w: usize, h: usize, argb: &[u32], height: usize) -> Option<Logo> {
+    if w == 0 || h == 0 || height == 0 || argb.len() < w * h {
+        return None;
+    }
+    Some(scaled(w, h, height, |x, y| {
+        let p = argb[y * w + x];
+        ((p >> 16) & 0xFF, (p >> 8) & 0xFF, p & 0xFF, p >> 24)
+    }))
+}
+
+fn scaled(sw: usize, sh: usize, height: usize, get: impl Fn(usize, usize) -> (u32, u32, u32, u32)) -> Logo {
     let th = height;
     let tw = ((sw * th + sh / 2) / sh).max(1);
     let mut rgb = Vec::with_capacity(tw * th);
@@ -95,10 +110,10 @@ pub fn from_png(bytes: &[u8], height: usize) -> Option<Logo> {
             alpha.push((a / n) as u8);
         }
     }
-    Some(Logo {
+    Logo {
         w: tw,
         h: th,
         rgb,
         alpha,
-    })
+    }
 }

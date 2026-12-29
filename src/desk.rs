@@ -183,12 +183,12 @@ impl Desk {
         }
     }
 
-    /// The icons live between `top` and `bottom` (the bars) on a screen that is `sw` wide.
-    pub fn set_area(&mut self, sw: i32, top: i32, bottom: i32) {
-        self.x0 = self.margin;
-        self.y0 = top + self.margin;
-        self.cols = ((sw - 2 * self.margin) / self.cell_w).max(1);
-        self.rows = ((bottom - top - 2 * self.margin) / self.cell_h).max(1);
+    /// The icons live in `(x, y, width, height)`: the screen without the bars.
+    pub fn set_area(&mut self, (x, y, w, h): (i32, i32, i32, i32)) {
+        self.x0 = x + self.margin;
+        self.y0 = y + self.margin;
+        self.cols = ((w - 2 * self.margin) / self.cell_w).max(1);
+        self.rows = ((h - 2 * self.margin) / self.cell_h).max(1);
     }
 
     /// Read the desktop folder again and place the icons.

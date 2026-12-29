@@ -175,8 +175,8 @@ const RC: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
   <margins>
     <top>@MARGIN_TOP@</top>
     <bottom>@MARGIN_BOTTOM@</bottom>
-    <left>0</left>
-    <right>0</right>
+    <left>@MARGIN_LEFT@</left>
+    <right>@MARGIN_RIGHT@</right>
   </margins>
   <dock>
     <position>TopLeft</position>
@@ -385,16 +385,16 @@ pub fn write_config(cfg: &Config) {
     } else {
         // Unmanaged bars are invisible to Openbox, so it must be told to keep
         // windows (maximise, placement) off them.
-        let bar = if crate::config::panel_unmanaged(cfg) {
-            crate::config::bar_height(cfg.scale)
+        let m = if crate::config::panel_unmanaged(cfg) {
+            crate::layout::margins(&cfg.theme, cfg.top, cfg.bottom, cfg.scale)
         } else {
-            0
+            Default::default()
         };
-        let margin_top = if cfg.top { bar } else { 0 };
-        let margin_bottom = if cfg.bottom { bar } else { 0 };
         let rc = RC
-            .replace("@MARGIN_TOP@", &margin_top.to_string())
-            .replace("@MARGIN_BOTTOM@", &margin_bottom.to_string())
+            .replace("@MARGIN_TOP@", &m.top.to_string())
+            .replace("@MARGIN_BOTTOM@", &m.bottom.to_string())
+            .replace("@MARGIN_LEFT@", &m.left.to_string())
+            .replace("@MARGIN_RIGHT@", &m.right.to_string())
             .replace("@TERMINAL@", &util::xml_escape(&cfg.terminal))
             .replace("@SELF@", &util::xml_escape(&me));
         write_generated(&rc_path, &rc);

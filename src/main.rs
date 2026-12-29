@@ -23,6 +23,7 @@ mod fileops;
 mod files;
 mod gfx;
 mod icons;
+mod layout;
 mod logo;
 mod menus;
 mod msg;

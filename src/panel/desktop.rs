@@ -48,16 +48,16 @@ impl Panel {
         self.desk.as_ref().map_or(false, |d| d.win == win)
     }
 
-    /// Top and bottom (y) of the area between the bars.
-    fn desk_limits(&self) -> (i32, i32) {
-        let bar_h = self.bar_h as i32;
-        let top = if self.top.is_some() { bar_h } else { 0 };
-        let bottom = if self.bottom.is_some() {
-            self.sh as i32 - bar_h
-        } else {
-            self.sh as i32
-        };
-        (top, bottom)
+    /// Where the icons may go: the screen without the bars.
+    fn desk_area(&self) -> (i32, i32, i32, i32) {
+        let (x, mut y, w, mut h) = self.work_area();
+        // the Washi clock sits on the desktop, not in a bar
+        if self.theme_id() == "washi" && self.cfg.top {
+            let clock = (96.0 * crate::layout::unit(self.scale)).round() as i32;
+            y += clock;
+            h = (h - clock).max(1);
+        }
+        (x, y, w, h)
     }
 
     pub(super) fn desk_init(&mut self) {
@@ -111,9 +111,9 @@ impl Panel {
             .conn
             .configure_window(win, &ConfigureWindowAux::new().stack_mode(StackMode::BELOW));
 
-        let (top, bottom) = self.desk_limits();
+        let area = self.desk_area();
         let mut d = Desk::new(win, gc, dir, self.scale);
-        d.set_area(self.sw as i32, top, bottom);
+        d.set_area(area);
         d.rescan(&self.cfg.terminal);
         klog!(
             "[Panel] desktop icons: {} ({} items)",
@@ -295,7 +295,7 @@ impl Panel {
 
     /// The screen size changed: new area, new grid.
     pub(super) fn desk_resize(&mut self) {
-        let (top, bottom) = self.desk_limits();
+        let area = self.desk_area();
         let (sw, sh) = (self.sw, self.sh);
         if let Some(mut d) = self.desk.take() {
             let _ = self.conn.configure_window(
@@ -306,7 +306,7 @@ impl Panel {
                     .width(sw as u32)
                     .height(sh as u32),
             );
-            d.set_area(sw as i32, top, bottom);
+            d.set_area(area);
             d.rescan(&self.cfg.terminal);
             self.desk = Some(d);
         }

@@ -22,15 +22,15 @@ impl Panel {
                 Some(a) => a,
                 None => continue,
             };
-            let icon = self.pin_icons.app(&app.icon, &app.name, self.pin_px);
             pins.push(Pin {
                 path: path.clone(),
                 argv: app.command(&self.cfg.terminal),
-                icon,
+                name: app.name.clone(),
+                icon: app.icon.clone(),
             });
         }
         self.pins = pins;
-        self.dirty_top = true;
+        self.dirty_bars = true;
     }
 
     fn pins_save(&mut self) {

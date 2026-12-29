@@ -16,6 +16,9 @@ pub struct Canvas {
     pub w: usize,
     pub h: usize,
     pub buf: Vec<u32>,
+    /// Coverage of what was drawn (only when asked for): the window of a bar is
+    /// shaped to it.
+    pub mask: Option<Vec<u8>>,
 }
 
 impl Canvas {
@@ -24,6 +27,7 @@ impl Canvas {
             w,
             h,
             buf: vec![0; w * h],
+            mask: None,
         }
     }
 
@@ -36,6 +40,9 @@ impl Canvas {
             let row = yy as usize * self.w;
             for xx in x0..x1 {
                 self.buf[row + xx as usize] = c;
+                if let Some(m) = self.mask.as_mut() {
+                    m[row + xx as usize] = 255;
+                }
             }
         }
     }
@@ -131,6 +138,7 @@ impl Canvas {
                     (sc + (dc * (255 - a) + 127) / 255).min(255)
                 };
                 self.buf[di] = (ch(16) << 16) | (ch(8) << 8) | ch(0);
+                self.cover(di, a);
             }
         }
     }
@@ -148,6 +156,116 @@ impl Canvas {
             (dc * (255 - a32) + sc * a32 + 127) / 255
         };
         self.buf[i] = (mix(16) << 16) | (mix(8) << 8) | mix(0);
+        self.cover(i, a32);
+    }
+
+    fn cover(&mut self, i: usize, a: u32) {
+        if let Some(m) = self.mask.as_mut() {
+            let old = m[i] as u32;
+            m[i] = (a + (old * (255 - a) + 127) / 255).min(255) as u8;
+        }
+    }
+
+    /// Fill a polygon (even-odd rule), smoothed, with opacity `alpha`.
+    pub fn poly(&mut self, pts: &[(f32, f32)], c: u32, alpha: u8) {
+        if pts.len() < 3 {
+            return;
+        }
+        let min = |f: fn(&(f32, f32)) -> f32| pts.iter().map(f).fold(f32::MAX, f32::min);
+        let max = |f: fn(&(f32, f32)) -> f32| pts.iter().map(f).fold(f32::MIN, f32::max);
+        let x0 = (min(|p| p.0).floor() as i32).max(0);
+        let x1 = (max(|p| p.0).ceil() as i32).min(self.w as i32);
+        let y0 = (min(|p| p.1).floor() as i32).max(0);
+        let y1 = (max(|p| p.1).ceil() as i32).min(self.h as i32);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let mut row = vec![0u16; (x1 - x0) as usize];
+        let mut xs: Vec<f32> = Vec::new();
+        for y in y0..y1 {
+            row.iter_mut().for_each(|v| *v = 0);
+            for s in 0..4 {
+                let fy = y as f32 + (s as f32 + 0.5) / 4.0;
+                xs.clear();
+                for i in 0..pts.len() {
+                    let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+                    if (a.1 <= fy) != (b.1 <= fy) {
+                        xs.push(a.0 + (fy - a.1) / (b.1 - a.1) * (b.0 - a.0));
+                    }
+                }
+                xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                for span in xs.chunks_exact(2) {
+                    let (l, r) = (span[0].max(x0 as f32), span[1].min(x1 as f32));
+                    if r <= l {
+                        continue;
+                    }
+                    for x in l.floor() as i32..r.ceil() as i32 {
+                        let part = (r.min(x as f32 + 1.0) - l.max(x as f32)).clamp(0.0, 1.0);
+                        row[(x - x0) as usize] += (part * 64.0) as u16;
+                    }
+                }
+            }
+            for (i, &v) in row.iter().enumerate() {
+                if v > 0 {
+                    let a = (v.min(256) as u32 * alpha as u32) / 256;
+                    self.blend(x0 + i as i32, y, c, a as u8);
+                }
+            }
+        }
+    }
+
+    /// The soft shadow of a rounded box: black, fading out over `spread` pixels.
+    pub fn shadow(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, spread: i32, alpha: u8) {
+        let s = spread.max(1);
+        let r = r.min(w / 2).min(h / 2).max(0) as f32;
+        let (hw, hh) = (w as f32 / 2.0, h as f32 / 2.0);
+        let (cx, cy) = (x as f32 + hw, y as f32 + hh);
+        for py in y - s..y + h + s {
+            for px in x - s..x + w + s {
+                // distance to the edge of the rounded box
+                let dx = (px as f32 + 0.5 - cx).abs() - (hw - r);
+                let dy = (py as f32 + 0.5 - cy).abs() - (hh - r);
+                let d = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - r;
+                let a = (1.0 - d.max(0.0) / s as f32).clamp(0.0, 1.0);
+                self.blend(px, py, 0, (a * a * alpha as f32) as u8);
+            }
+        }
+    }
+
+    /// A smooth disc, or a ring `width` pixels thick when `width` > 0.
+    pub fn circle(&mut self, cx: f32, cy: f32, r: f32, width: f32, c: u32, alpha: u8) {
+        for y in (cy - r - 1.0) as i32..=(cy + r + 1.0) as i32 {
+            for x in (cx - r - 1.0) as i32..=(cx + r + 1.0) as i32 {
+                let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+                let mut a = (r + 0.5 - d).clamp(0.0, 1.0);
+                if width > 0.0 {
+                    a = a.min((d - (r - width) + 0.5).clamp(0.0, 1.0));
+                }
+                self.blend(x, y, c, (a * alpha as f32) as u8);
+            }
+        }
+    }
+
+    /// A vertical fade: opacity goes from `a_top` to `a_bottom`.
+    pub fn fade(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32, a_top: u8, a_bottom: u8) {
+        for i in 0..h.max(0) {
+            let t = if h > 1 { i as f32 / (h - 1) as f32 } else { 0.0 };
+            let a = (a_top as f32 + (a_bottom as f32 - a_top as f32) * t).round() as u8;
+            for xx in x..x + w {
+                self.blend(xx, y + i, c, a);
+            }
+        }
+    }
+
+    /// A horizontal hairline fading from opacity `a_left` to `a_right`.
+    pub fn hfade(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32, a_left: u8, a_right: u8) {
+        for i in 0..w.max(0) {
+            let t = if w > 1 { i as f32 / (w - 1) as f32 } else { 0.0 };
+            let a = (a_left as f32 + (a_right as f32 - a_left as f32) * t).round() as u8;
+            for yy in y..y + h {
+                self.blend(x + i, yy, c, a);
+            }
+        }
     }
 }
 

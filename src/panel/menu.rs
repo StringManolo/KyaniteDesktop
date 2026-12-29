@@ -7,7 +7,8 @@
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
 
-use super::{Hit, HitKind, Panel};
+use super::bars::{self, Hit, HitKind, Key};
+use super::Panel;
 use crate::apps;
 use crate::menus::{self, Act, MItem, TaskAct};
 use crate::popup::{PopHit, Popup};
@@ -18,6 +19,8 @@ pub(super) enum Place {
     Down,
     /// Bottom-left corner at (x, y): menus of the bottom bar.
     Up,
+    /// Top-right corner at (x, y): menus of a bar on the right.
+    Left,
     /// Submenu: x is the parent's right edge, left_x its left edge.
     Right { left_x: i32 },
 }
@@ -28,18 +31,6 @@ impl Panel {
     // --------------------------------------------------------
 
     pub(super) fn expose(&mut self, win: u32) {
-        if let Some(b) = self.top.as_ref() {
-            if b.win == win {
-                super::present(&self.conn, b, self.fmt);
-                return;
-            }
-        }
-        if let Some(b) = self.bottom.as_ref() {
-            if b.win == win {
-                super::present(&self.conn, b, self.fmt);
-                return;
-            }
-        }
         if let Some(p) = self.menus.iter().find(|p| p.win == win) {
             xfmt::upload(
                 &self.conn,
@@ -102,17 +93,16 @@ impl Panel {
         if items.is_empty() {
             return;
         }
-        let bar_h = self.bar_h as i32;
         let sw = self.sw as i32;
-        let sh = self.sh as i32;
-        let top_limit = if self.top.is_some() { bar_h } else { 0 };
-        let bottom_limit = if self.bottom.is_some() { sh - bar_h } else { sh };
+        let (_, work_y, _, work_h) = self.work_area();
+        let (top_limit, bottom_limit) = (work_y, work_y + work_h);
 
         let mut p = Popup::new(items, &mut self.text, self.scale, bottom_limit - top_limit - 4);
         let (w, h) = (p.w as i32, p.h as i32);
         let (mut px, mut py) = match place {
             Place::Down => (x, y),
             Place::Up => (x, y - h),
+            Place::Left => (x - w, y),
             Place::Right { left_x } => (
                 if x + w > sw { left_x - w + 2 } else { x - 2 },
                 y,
@@ -214,23 +204,49 @@ impl Panel {
         self.menus[l].sub_row = Some(i);
     }
 
-    fn open_bar_menu(&mut self, kind: HitKind, hit: Hit, is_top: bool) {
-        let items = match kind {
-            HitKind::Menu(0) => menus::main_menu(&self.cfg),
-            HitKind::Pinned(i) => match self.pins.get(i) {
-                Some(p) => menus::pin_menu(&p.path, i > 0, i + 1 < self.pins.len()),
-                None => return,
-            },
-            HitKind::Window(id) => match self.tasks.iter().find(|t| t.id == id) {
-                Some(t) => menus::task_menu(id, t.hidden, t.maximized, self.n_desk, self.cur_desk),
-                None => return,
-            },
-            _ => return,
+    /// The menu of something clicked on the bar `i`, opened away from its edge.
+    fn open_bar_menu(&mut self, i: usize, hit: Hit) {
+        let pin_items = |p: &Self, n: usize| {
+            p.pins
+                .get(n)
+                .map(|pin| menus::pin_menu(&pin.path, n > 0, n + 1 < p.pins.len()))
         };
-        if is_top {
-            self.popup_open(items, 0, hit.x, self.bar_h as i32, Place::Down);
+        let task_items = |p: &Self, id: u32| {
+            p.tasks
+                .iter()
+                .find(|t| t.id == id)
+                .map(|t| menus::task_menu(id, t.hidden, t.maximized, p.n_desk, p.cur_desk))
+        };
+        let items = match hit.kind {
+            HitKind::Menu => Some(menus::main_menu(&self.cfg)),
+            HitKind::Pinned(n) => pin_items(self, n),
+            HitKind::Window(id) => task_items(self, id),
+            // a running application: its window menu, then the pin entries
+            HitKind::App(n) => {
+                let win = bars::owned_windows(&self.pins, &self.tasks, n)
+                    .first()
+                    .map(|t| t.id);
+                let mut items = win.and_then(|id| task_items(self, id)).unwrap_or_default();
+                if !items.is_empty() {
+                    items.push(MItem::sep());
+                }
+                items.extend(pin_items(self, n).unwrap_or_default());
+                Some(items)
+            }
+            _ => None,
+        };
+        let Some(items) = items else { return };
+        let s = self.surfs[i].spec;
+        let theme = self.theme_id();
+        let sh = self.sh as i32;
+        if theme == "dojo" {
+            self.popup_open(items, 0, s.x + s.w, s.y + hit.y, Place::Down);
+        } else if theme == "panel" || s.key == Key::Column {
+            self.popup_open(items, 0, s.x, s.y + hit.y, Place::Left);
+        } else if s.y + hit.y + hit.h / 2 < sh / 2 {
+            self.popup_open(items, 0, s.x + hit.x, s.y + hit.y + hit.h, Place::Down);
         } else {
-            self.popup_open(items, 0, hit.x, self.sh as i32 - self.bar_h as i32, Place::Up);
+            self.popup_open(items, 0, s.x + hit.x, s.y + hit.y, Place::Up);
         }
     }
 
@@ -300,7 +316,7 @@ impl Panel {
             self.desk_press(x, y, button);
             return;
         }
-        self.bar_press(win, x, button);
+        self.bar_press(win, x, y, button);
     }
 
     fn menu_scroll(&mut self, l: usize, delta: i32) {
@@ -356,67 +372,83 @@ impl Panel {
         self.send_root_msg(self.root, self.atoms._NET_CURRENT_DESKTOP, [to, 0, 0, 0, 0]);
     }
 
-    fn bar_press(&mut self, win: u32, x: i32, button: u8) {
-        let mut found: Option<(Option<Hit>, bool)> = None;
-        if let Some(b) = self.top.as_ref() {
-            if b.win == win {
-                found = Some((b.hit_full(x), true));
-            }
-        }
-        if found.is_none() {
-            if let Some(b) = self.bottom.as_ref() {
-                if b.win == win {
-                    found = Some((b.hit_full(x), false));
-                }
-            }
-        }
-        let (hit, is_top) = match found {
-            Some(f) => f,
-            None => return,
-        };
+    fn bar_press(&mut self, win: u32, x: i32, y: i32, button: u8) {
+        let Some(i) = self.surf_of(win) else { return };
 
-        // Mouse wheel over the bottom bar: switch desktop.
+        // Mouse wheel over a bar: switch desktop.
         if button == 4 || button == 5 {
-            if !is_top {
-                self.cycle_desktop(button == 4);
-            }
+            self.cycle_desktop(button == 4);
             return;
         }
-        let hit = match hit {
-            Some(h) => h,
-            None => return,
-        };
+        let Some(hit) = self.surfs[i].hit(x, y) else { return };
 
         match (hit.kind, button) {
-            (HitKind::Menu(_), 1) => self.open_bar_menu(hit.kind, hit, is_top),
-            (HitKind::Pinned(i), 1) => {
-                if let Some(p) = self.pins.get(i) {
+            (HitKind::Fan, 1) => {
+                self.fan = !self.fan;
+                self.bars_sync();
+                return;
+            }
+            (HitKind::Menu, 1) => self.open_bar_menu(i, hit),
+            (HitKind::Pinned(n), 1) => {
+                if let Some(p) = self.pins.get(n) {
                     apps::spawn(&p.argv, None);
                 }
             }
-            (HitKind::Pinned(_), 3) => self.open_bar_menu(hit.kind, hit, is_top),
+            (HitKind::Pinned(_) | HitKind::App(_) | HitKind::Window(_), 3) => {
+                self.open_bar_menu(i, hit)
+            }
+            (HitKind::App(n), 1 | 2) => {
+                let wins: Vec<u32> = bars::owned_windows(&self.pins, &self.tasks, n)
+                    .iter()
+                    .map(|t| t.id)
+                    .collect();
+                let at = wins.iter().position(|&w| w == self.active);
+                if wins.is_empty() {
+                    if button == 1 {
+                        if let Some(p) = self.pins.get(n) {
+                            apps::spawn(&p.argv, None);
+                        }
+                    }
+                } else if button == 2 {
+                    let id = wins[at.unwrap_or(0)];
+                    self.run_act(Act::Task(TaskAct::Close(id)));
+                } else {
+                    match at {
+                        // several windows: go through them
+                        Some(k) if wins.len() > 1 => {
+                            let id = wins[(k + 1) % wins.len()];
+                            self.run_act(Act::Task(TaskAct::Activate(id)));
+                        }
+                        Some(k) => self.toggle_window(wins[k]),
+                        None => self.run_act(Act::Task(TaskAct::Activate(wins[0]))),
+                    }
+                }
+            }
             (HitKind::ShowDesktop, 1) => {
                 let v = if self.showing { 0 } else { 1 };
                 self.send_root_msg(self.root, self.atoms._NET_SHOWING_DESKTOP, [v, 0, 0, 0, 0]);
             }
-            (HitKind::Desktop(i), 1) => {
-                self.send_root_msg(self.root, self.atoms._NET_CURRENT_DESKTOP, [i, 0, 0, 0, 0]);
+            (HitKind::Desktop(n), 1) => {
+                self.send_root_msg(self.root, self.atoms._NET_CURRENT_DESKTOP, [n, 0, 0, 0, 0]);
             }
-            (HitKind::Window(id), 1) => {
-                let hidden = self
-                    .tasks
-                    .iter()
-                    .find(|t| t.id == id)
-                    .map_or(false, |t| t.hidden);
-                if id == self.active && !hidden {
-                    self.run_act(Act::Task(TaskAct::Minimize(id)));
-                } else {
-                    self.run_act(Act::Task(TaskAct::Activate(id)));
-                }
-            }
+            (HitKind::NextDesktop, 1) => self.cycle_desktop(false),
+            (HitKind::Window(id), 1) => self.toggle_window(id),
             (HitKind::Window(id), 2) => self.run_act(Act::Task(TaskAct::Close(id))),
-            (HitKind::Window(_), 3) => self.open_bar_menu(hit.kind, hit, is_top),
             _ => {}
+        }
+        // whatever was picked from the fan, it has done its job
+        if button == 1 && hit.kind != HitKind::Menu {
+            self.fan_close();
+        }
+    }
+
+    /// Minimize the active window, bring any other one forward.
+    fn toggle_window(&mut self, id: u32) {
+        let hidden = self.tasks.iter().find(|t| t.id == id).map_or(false, |t| t.hidden);
+        if id == self.active && !hidden {
+            self.run_act(Act::Task(TaskAct::Minimize(id)));
+        } else {
+            self.run_act(Act::Task(TaskAct::Activate(id)));
         }
     }
 

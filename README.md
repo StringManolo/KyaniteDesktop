@@ -19,7 +19,7 @@ manager, wallpaper manager and panel. No shell, no ImageMagick, no
 |------|--------------|
 | `session` | waits for X, writes the Openbox theme/rc/menu, xterm resources and cursor, supervises Openbox, starts everything, handles Ctrl+C/SIGTERM without shell traps |
 | `wallpaper` | decodes PNG/JPEG, renders (blur / fill / fit) and sets the root pixmap; slideshow, resolution changes (debounced) |
-| `panel` | top bar (menus, user, clock) and bottom bar (taskbar, pager), EWMH struts, 2 themes (`dojo`, `kyanite`) |
+| `panel` | menus, launchers, window list, pager and clock, with a layout of its own in each of the 9 themes; EWMH struts and Openbox margins |
 | `ctl` | unix-socket control of the running session |
 | `store` | **Kyanite Store** (search box, Uninstall, one install at a time, own launcher/icon; pin it or add it to the desktop with right click on its menu entry) (icons in `assets/store`, see its README for licenses) (menu: *Kyanite Store*): apps with icon, name and version that install with one click, no terminal visible (spinner + current step). Recipes are in `src/store/catalog.rs`: apt on Debian/Ubuntu images, `kpkg` on Kyanite. Output goes to `kyanite-store-<uid>.log` in the temp dir. Current apps: SciTE, Firefox ESR, Chromium, Google Chrome (amd64), Thunderbird, Geany, LibreOffice, Evince, Xarchiver, Ristretto, mpv, DB Browser for SQLite, FileZilla, Remmina, Wireshark, ZAP, GIMP, Burp Suite Community (official installer), Cutter (aarch64, built by `.github/workflows/cutter.yml` with `scripts/build-cutter.sh`, downloaded from the `store-cutter` release), Ghidra (aarch64, packed by `.github/workflows/ghidra.yml` with `scripts/build-ghidra.sh`, downloaded from the `store-ghidra` release) |
 | `deps` | on Kyanite (hostname contains `yanit`) installs Openbox + curl with `kpkg add curl openbox --force` when Openbox is missing (runs `kpkg update` and retries if it fails) |
@@ -29,6 +29,12 @@ manager, wallpaper manager and panel. No shell, no ImageMagick, no
 * **Menus**: *Applications* (generated from the installed `.desktop` files, grouped
   by category, long menus scroll with the wheel or the arrows), *Places* (opens the built-in
   file manager; `file_manager` can be `terminal` or an external command) and *System* (wallpaper controls, reload, quit).
+* **Layouts** (`theme = ...`): `dojo` rack on the left, `kyanite` icons on a fade (no bar),
+  `panel` column on the right, `samurai` two blade edges, `washi` clock on paper and an ensō
+  that opens a fan, `sargadelos` apps as beads on a line, `cies` tiles in the corners,
+  `bandeira` white band with the blue stripe, `meigas` floating capsules. On narrow (upright)
+  screens they rearrange and the pager becomes one button (`2/4`). `top` / `bottom` switch
+  the two halves off in `samurai`, `meigas` and `cies`; the other themes have a single bar.
 * **Show desktop** button. The terminal is not pinned by default: *K -> Terminal* (or any
   terminal in *System Tools*), right click -> *Pin to panel*; terminals use the `>_` icon.
 * **Taskbar**: click = focus / minimise, middle click = close, right click = window menu
@@ -47,7 +53,7 @@ manager, wallpaper manager and panel. No shell, no ImageMagick, no
 
 * **Pinned launchers**: right click an application in the *Applications* menu (or a launcher
   icon on the desktop / in the file manager) -> *Pin to panel*. The icons appear in the top
-  bar after `>_`; click launches, right click: *Move left* / *Move right* / *Unpin from panel*.
+  bar of the theme; click launches, right click: *Move left* / *Move right* / *Unpin from panel*.
   The order is saved in `~/.config/kyanite/pinned` (one `.desktop` path per line).
 * **File manager** (built in, one window): toolbar Back / Up / Home / Desktop / Trash, icon
   grid, double click opens (folders navigate, launchers run, files go to `xdg-open`). Right
@@ -135,7 +141,7 @@ theme wallpapers are downloaded from `wallpaper_url`.
 
 ## Themes
 
-`theme = NAME` in `~/.config/kyanite/desktop.conf` sets the panels, the menus, the
+`theme = NAME` in `~/.config/kyanite/desktop.conf` sets the bars, the menus, the
 Store and the wallpaper: `dojo` (default), `kyanite`, `panel`, `samurai`, `washi`,
 `sargadelos`, `cies`, `bandeira`, `meigas`.
 

@@ -54,23 +54,23 @@ jobs:
       - name: Panel is there
         run: |
           export DISPLAY=:99
-          xdotool search --name Kyanite-Top-Panel | head -1 | tee top.id
-          xdotool search --name Kyanite-Bottom-Panel | head -1 | tee bottom.id
-          test -s top.id && test -s bottom.id
-          xprop -id "$(cat top.id)" _NET_WM_STRUT_PARTIAL
+          # the default theme (dojo) has one bar: the rack on the left
+          xdotool search --name Kyanite-Panel- | head -1 | tee bar.id
+          test -s bar.id
+          xprop -id "$(cat bar.id)" _NET_WM_STRUT_PARTIAL
           import -window root shots/01-desktop.png
 
       - name: Click the logo menu
         run: |
           export DISPLAY=:99
-          # the logo button is at the left end of the top bar
-          xdotool mousemove 13 13
+          # the logo button is at the top of the dojo rack
+          xdotool mousemove 23 21
           sleep 0.5
           xdotool click 1
           sleep 1
           import -window root shots/02-applications-open.png
           # hover the first group ("Accessories") to open the submenu
-          xdotool mousemove 60 70
+          xdotool mousemove 93 65
           sleep 1
           import -window root shots/03-submenu.png
           # the menu must have changed the screen

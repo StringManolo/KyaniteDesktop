@@ -395,12 +395,6 @@ pub fn parse() -> Result<Cli, String> {
     Ok(Cli { cfg, cmd, args })
 }
 
-/// Height of the panel bars in pixels (shared by the panel and the Openbox
-/// margins, so both always agree).
-pub fn bar_height(scale: f32) -> u16 {
-    (26.0 * scale).round().max(16.0) as u16
-}
-
 /// Are the bars created as unmanaged (override-redirect) windows?
 /// Managed bars never received a pointer event under Openbox, so unmanaged is
 /// the default; Openbox is told to keep windows off the bars via its margins.

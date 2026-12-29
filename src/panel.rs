@@ -1,4 +1,5 @@
-//! The Kyanite panel: a tiny X11 panel (top bar + taskbar/pager) in pure Rust.
+//! The Kyanite panel: menus, launchers, window list, pager and clock, laid out
+//! differently by each theme (bars.rs, themes.rs), in pure Rust.
 //!
 //! * No libxcb, GTK or cairo: x11rb's pure-Rust connection + fontdue.
 //! * Event driven: it only wakes up for X events and once per minute.
@@ -16,19 +17,22 @@ use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
-use x11rb::wrapper::ConnectionExt as _;
 
 use crate::config::Config;
-use crate::draw::{Canvas, Text};
+use crate::draw::Text;
 use crate::theme::Theme;
 use crate::xfmt::{self, Fmt};
 
+mod bars;
 mod desktop;
 mod files;
 mod menu;
 mod pins;
 mod prompt;
 mod store;
+mod themes;
+
+use bars::Now;
 
 pub(crate) const FONT: &[u8] = include_bytes!("../assets/font.ttf");
 const ALL_DESKTOPS: u32 = 0xFFFF_FFFF;
@@ -58,6 +62,8 @@ x11rb::atom_manager! {
         _NET_WM_STATE_SKIP_PAGER,
         _NET_WM_STATE_STICKY,
         _NET_WM_STATE_ABOVE,
+        _NET_WM_STATE_BELOW,
+        _NET_WM_ICON,
         _NET_WM_WINDOW_TYPE,
         _NET_WM_WINDOW_TYPE_DOCK,
         _NET_WM_WINDOW_TYPE_DESKTOP,
@@ -96,27 +102,6 @@ fn prop_string(conn: &RustConnection, win: u32, prop: u32, ty: u32) -> Option<St
     }
 }
 
-fn format_clock() -> String {
-    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    const MONS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let tm = unsafe {
-        let t = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&t, &mut tm);
-        tm
-    };
-    format!(
-        "{} {} {}, {:02}:{:02}",
-        DAYS[(tm.tm_wday as usize) % 7],
-        MONS[(tm.tm_mon as usize) % 12],
-        tm.tm_mday,
-        tm.tm_hour,
-        tm.tm_min
-    )
-}
-
 fn user_name() -> String {
     for k in ["USER", "LOGNAME"] {
         if let Ok(v) = std::env::var(k) {
@@ -132,63 +117,13 @@ fn user_name() -> String {
     }
 }
 
-fn set_struts(
-    conn: &RustConnection,
-    atoms: &Atoms,
-    win: u32,
-    top: bool,
-    size: u16,
-    sw: u16,
-) -> Result<(), Box<dyn Error>> {
-    let s = size as u32;
-    let last = (sw as u32).saturating_sub(1);
-    let (strut, partial): ([u32; 4], [u32; 12]) = if top {
-        ([0, 0, s, 0], [0, 0, s, 0, 0, 0, 0, 0, 0, last, 0, 0])
-    } else {
-        ([0, 0, 0, s], [0, 0, 0, s, 0, 0, 0, 0, 0, 0, 0, last])
-    };
-    conn.change_property32(
-        PropMode::REPLACE,
-        win,
-        atoms._NET_WM_STRUT,
-        AtomEnum::CARDINAL,
-        &strut,
-    )?;
-    conn.change_property32(
-        PropMode::REPLACE,
-        win,
-        atoms._NET_WM_STRUT_PARTIAL,
-        AtomEnum::CARDINAL,
-        &partial,
-    )?;
-    Ok(())
-}
-
-// ------------------------------------------------------------
-// Bars
-// ------------------------------------------------------------
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum HitKind {
-    Menu(usize),
-    Pinned(usize),
-    ShowDesktop,
-    Window(u32),
-    Desktop(u32),
-}
-
-#[derive(Clone, Copy)]
-struct Hit {
-    x: i32,
-    w: i32,
-    kind: HitKind,
-}
-
-/// A launcher pinned to the top bar.
+/// A launcher pinned to the bars.
 struct Pin {
     path: String,
     argv: Vec<String>,
-    icon: crate::logo::Logo,
+    name: String,
+    /// `Icon=` of its .desktop file.
+    icon: String,
 }
 
 struct Task {
@@ -196,316 +131,40 @@ struct Task {
     title: String,
     hidden: bool,
     maximized: bool,
+    /// WM_CLASS: instance and class.
+    class: Vec<String>,
+    /// `_NET_WM_ICON`: width, height, ARGB.
+    icon: Option<(usize, usize, Vec<u32>)>,
 }
 
-struct Bar {
-    win: u32,
-    gc: u32,
-    w: u16,
-    h: u16,
-    top: bool,
-    cv: Canvas,
-    hits: Vec<Hit>,
-    hover: Option<HitKind>,
-}
-
-impl Bar {
-    fn create(
-        conn: &RustConnection,
-        atoms: &Atoms,
-        screen: &Screen,
-        name: &str,
-        y: i16,
-        w: u16,
-        h: u16,
-        top: bool,
-        or: bool,
-    ) -> Result<Bar, Box<dyn Error>> {
-        let win = conn.generate_id()?;
-        let aux = CreateWindowAux::new()
-            .background_pixel(screen.black_pixel)
-            .event_mask(
-                EventMask::EXPOSURE
-                    | EventMask::BUTTON_PRESS
-                    | EventMask::POINTER_MOTION
-                    | EventMask::LEAVE_WINDOW,
-            );
-        // Unmanaged bars: the window manager does not frame them (see config::panel_unmanaged).
-        let aux = if or { aux.override_redirect(1u32) } else { aux };
-        conn.create_window(
-            0,
-            win,
-            screen.root,
-            0,
-            y,
-            w,
-            h,
-            0,
-            WindowClass::INPUT_OUTPUT,
-            0,
-            &aux,
-        )?;
-
-        conn.change_property8(
-            PropMode::REPLACE,
-            win,
-            AtomEnum::WM_NAME,
-            AtomEnum::STRING,
-            name.as_bytes(),
-        )?;
-        conn.change_property8(
-            PropMode::REPLACE,
-            win,
-            atoms._NET_WM_NAME,
-            atoms.UTF8_STRING,
-            name.as_bytes(),
-        )?;
-        let class = format!("{}\0Kyanite-panel\0", name);
-        conn.change_property8(
-            PropMode::REPLACE,
-            win,
-            AtomEnum::WM_CLASS,
-            AtomEnum::STRING,
-            class.as_bytes(),
-        )?;
-        conn.change_property32(
-            PropMode::REPLACE,
-            win,
-            atoms._NET_WM_WINDOW_TYPE,
-            AtomEnum::ATOM,
-            &[atoms._NET_WM_WINDOW_TYPE_DOCK],
-        )?;
-        conn.change_property32(
-            PropMode::REPLACE,
-            win,
-            atoms._NET_WM_STATE,
-            AtomEnum::ATOM,
-            &[
-                atoms._NET_WM_STATE_ABOVE,
-                atoms._NET_WM_STATE_STICKY,
-                atoms._NET_WM_STATE_SKIP_TASKBAR,
-                atoms._NET_WM_STATE_SKIP_PAGER,
-            ],
-        )?;
-        conn.change_property32(
-            PropMode::REPLACE,
-            win,
-            atoms._NET_WM_DESKTOP,
-            AtomEnum::CARDINAL,
-            &[ALL_DESKTOPS],
-        )?;
-        set_struts(conn, atoms, win, top, h, w)?;
-
-        let gc = conn.generate_id()?;
-        conn.create_gc(gc, win, &CreateGCAux::new())?;
-        conn.map_window(win)?;
-
-        Ok(Bar {
-            win,
-            gc,
-            w,
-            h,
-            top,
-            cv: Canvas::new(w as usize, h as usize),
-            hits: Vec::new(),
-            hover: None,
-        })
-    }
-
-    fn resize(
-        &mut self,
-        conn: &RustConnection,
-        atoms: &Atoms,
-        sw: u16,
-        sh: u16,
-    ) -> Result<(), Box<dyn Error>> {
-        let y: i32 = if self.top {
-            0
-        } else {
-            sh.saturating_sub(self.h) as i32
-        };
-        conn.configure_window(
-            self.win,
-            &ConfigureWindowAux::new()
-                .x(0)
-                .y(y)
-                .width(sw as u32)
-                .height(self.h as u32),
-        )?;
-        self.w = sw;
-        self.cv = Canvas::new(sw as usize, self.h as usize);
-        self.hits.clear();
-        set_struts(conn, atoms, self.win, self.top, self.h, sw)?;
-        Ok(())
-    }
-
-    fn hit_full(&self, x: i32) -> Option<Hit> {
-        self.hits.iter().find(|h| x >= h.x && x < h.x + h.w).copied()
-    }
-
-    fn hit_at(&self, x: i32) -> Option<HitKind> {
-        self.hits
-            .iter()
-            .find(|h| x >= h.x && x < h.x + h.w)
-            .map(|h| h.kind)
-    }
-}
-
-/// Send the canvas to the window.
-fn present(conn: &RustConnection, bar: &Bar, fmt: Fmt) {
-    xfmt::upload(conn, bar.win, bar.gc, bar.w as usize, bar.h as usize, &bar.cv.buf, fmt);
-}
-
-fn draw_button(cv: &mut Canvas, x: i32, y: i32, w: i32, h: i32, th: &Theme, active: bool, hover: bool) {
-    if active {
-        cv.vgrad(x, y, w, h, th.btn_active_a, th.btn_active_b);
-        cv.border(x, y, w, h, th.btn_border);
-    } else if hover {
-        cv.vgrad(x, y, w, h, th.btn_hover_a, th.btn_hover_b);
-        cv.border(x, y, w, h, th.btn_border);
-    }
-}
-
-fn draw_top(
-    bar: &mut Bar,
-    th: &Theme,
-    text: &mut Text,
-    logo: Option<&crate::logo::Logo>,
-    pins: &[Pin],
-    scale: f32,
-    clock: &str,
-    user: &str,
-) {
-    let w = bar.w as i32;
-    let h = bar.h as i32;
-    let pad = (6.0 * scale).round() as i32;
-    let base = text.baseline(0, h);
-
-    bar.cv.vgrad(0, 0, w, h, th.top_a, th.top_b);
-    bar.cv.rect(0, h - 1, w, 1, th.top_line);
-    bar.hits.clear();
-
-    // The logo opens the main menu (applications, places, system).
-    let (icon_w, icon_h) = match logo {
-        Some(l) => (l.w as i32, l.h as i32),
-        None => (text.measure("◆"), 0),
-    };
-    let bw = icon_w + 2 * pad;
-    let kind = HitKind::Menu(0);
-    if bar.hover == Some(kind) {
-        bar.cv.vgrad(0, 1, bw, h - 2, th.top_hover_a, th.top_hover_b);
-    }
-    match logo {
-        Some(l) => l.blit(&mut bar.cv, pad, (h - icon_h) / 2),
-        None => text.draw(&mut bar.cv, pad, base, "◆", th.accent),
-    }
-    bar.hits.push(Hit { x: 0, w: bw, kind });
-    let mut x = bw;
-
-    // The rest of the bar is for the pinned launchers.
-    x += pad;
-
-    let cw = text.measure(clock);
-    let uw = text.measure(user);
-    let limit = w - pad - cw - 2 * pad - uw - pad;
-
-    // Pinned launchers, in order, as far as they fit before the user name.
-    for (i, p) in pins.iter().enumerate() {
-        let pw = p.icon.w as i32 + 2 * pad;
-        if x + pw > limit {
+/// The icon the window itself provides: the smallest one of at least 48 px,
+/// or the biggest there is.
+fn net_icon(conn: &RustConnection, atoms: &Atoms, win: u32) -> Option<(usize, usize, Vec<u32>)> {
+    let data: Vec<u32> = conn
+        .get_property(false, win, atoms._NET_WM_ICON, AtomEnum::CARDINAL, 0, 1 << 18)
+        .ok()?
+        .reply()
+        .ok()?
+        .value32()?
+        .collect();
+    let mut best: Option<(usize, usize, usize)> = None; // w, h, offset
+    let mut i = 0;
+    while i + 2 <= data.len() {
+        let (w, h) = (data[i] as usize, data[i + 1] as usize);
+        let n = w.checked_mul(h)?;
+        if w == 0 || h == 0 || n > data.len() - i - 2 {
             break;
         }
-        let kind = HitKind::Pinned(i);
-        if bar.hover == Some(kind) {
-            bar.cv.vgrad(x, 1, pw, h - 2, th.top_hover_a, th.top_hover_b);
+        let better = match best {
+            None => true,
+            Some((bw, ..)) => (bw < 48 && w > bw) || (w >= 48 && w < bw),
+        };
+        if better {
+            best = Some((w, h, i + 2));
         }
-        p.icon.blit(&mut bar.cv, x + pad, (h - p.icon.h as i32) / 2);
-        bar.hits.push(Hit { x, w: pw, kind });
-        x += pw;
+        i += 2 + n;
     }
-
-    text.draw(&mut bar.cv, w - pad - cw, base, clock, th.top_fg);
-    text.draw(&mut bar.cv, w - pad - cw - 2 * pad - uw, base, user, th.top_fg);
-}
-
-fn draw_bottom(
-    bar: &mut Bar,
-    th: &Theme,
-    text: &mut Text,
-    scale: f32,
-    tasks: &[Task],
-    active: u32,
-    n_desk: u32,
-    cur_desk: u32,
-    showing: bool,
-) {
-    let w = bar.w as i32;
-    let h = bar.h as i32;
-    let pad = (6.0 * scale).round() as i32;
-    let m = (3.0 * scale).round() as i32;
-    let gap = (3.0 * scale).round() as i32;
-    let bh = h - 2 * m;
-    let base = text.baseline(m, bh);
-
-    bar.cv.vgrad(0, 0, w, h, th.bot_a, th.bot_b);
-    bar.cv.rect(0, 0, w, 1, th.bot_line);
-    bar.hits.clear();
-
-    // Desktop pager, right aligned.
-    let n = n_desk.clamp(1, 12) as i32;
-    let pager_w = n * bh + (n - 1) * gap;
-    let pager_x = w - pad - pager_w;
-    let mut x = pager_x;
-    for i in 0..n {
-        let kind = HitKind::Desktop(i as u32);
-        let is_cur = i as u32 == cur_desk;
-        let hov = bar.hover == Some(kind);
-        draw_button(&mut bar.cv, x, m, bh, bh, th, is_cur, hov);
-        let label = (i + 1).to_string();
-        let tw = text.measure(&label);
-        let col = if is_cur { th.bot_fg } else { th.bot_fg_dim };
-        text.draw(&mut bar.cv, x + (bh - tw) / 2, base, &label, col);
-        bar.hits.push(Hit { x, w: bh, kind });
-        x += bh + gap;
-    }
-
-    // "Show desktop" button, left aligned.
-    {
-        let kind = HitKind::ShowDesktop;
-        let hov = bar.hover == Some(kind);
-        draw_button(&mut bar.cv, pad, m, bh, bh, th, showing, hov);
-        let ic = (bh as f32 * 0.5).round() as i32;
-        let ix = pad + (bh - ic) / 2;
-        let iy = m + (bh - ic) / 2;
-        bar.cv.border(ix, iy, ic, ic * 3 / 4 + 1, th.bot_fg_dim);
-        bar.cv.rect(ix, iy, ic, (ic / 4).max(2), th.bot_fg_dim);
-        bar.hits.push(Hit { x: pad, w: bh, kind });
-    }
-
-    // Window buttons.
-    let x0 = pad + bh + 2 * gap;
-    let x1 = pager_x - 2 * pad;
-    let count = tasks.len() as i32;
-    if count > 0 && x1 > x0 {
-        let max_w = (190.0 * scale).round() as i32;
-        let min_w = (60.0 * scale).round() as i32;
-        let bw = ((x1 - x0 - gap * (count - 1)) / count).min(max_w).max(min_w);
-        let mut x = x0;
-        for t in tasks {
-            if x + bw > x1 {
-                break;
-            }
-            let kind = HitKind::Window(t.id);
-            let is_act = t.id == active && !t.hidden;
-            let hov = bar.hover == Some(kind);
-            draw_button(&mut bar.cv, x, m, bw, bh, th, is_act, hov);
-            let label = text.fit(&t.title, bw - 2 * pad);
-            let col = if t.hidden { th.bot_fg_dim } else { th.bot_fg };
-            text.draw(&mut bar.cv, x + pad, base, &label, col);
-            bar.hits.push(Hit { x, w: bw, kind });
-            x += bw + gap;
-        }
-    }
+    best.map(|(w, h, o)| (w, h, data[o..o + w * h].to_vec()))
 }
 
 // ------------------------------------------------------------
@@ -522,37 +181,35 @@ struct Panel {
     scale: f32,
     sw: u16,
     sh: u16,
-    top: Option<Bar>,
-    bottom: Option<Bar>,
+    surfs: Vec<bars::Surf>,
+    cache: themes::Cache,
+    has_shape: bool,
+    /// The Washi fan is open.
+    fan: bool,
     tasks: Vec<Task>,
     watched: HashSet<u32>,
     active: u32,
     cur_desk: u32,
     n_desk: u32,
-    clock: String,
+    now: Now,
     user: String,
-    dirty_top: bool,
-    dirty_bottom: bool,
+    dirty_bars: bool,
     dirty_geom: bool,
     cfg: Config,
-    bar_h: u16,
     menus: Vec<crate::popup::Popup>,
     catcher: u32,
     unmanaged: bool,
     esc: u8,
     showing: bool,
-    logo: Option<crate::logo::Logo>,
     // Desktop icons (see desktop.rs)
     desk: Option<crate::desk::Desk>,
     dirty_desk: bool,
     root_pm: u32,
     pm_size: (u16, u16),
-    // Pinned launchers of the top bar (see pins.rs)
+    // Pinned launchers (see pins.rs)
     pins: Vec<Pin>,
     pin_list: Vec<String>,
-    pin_icons: crate::icons::Icons,
     pin_file: String,
-    pin_px: usize,
     // File manager, name dialog, clipboard (see files.rs, prompt.rs)
     files: Option<crate::files::Files>,
     prompt: Option<prompt::Prompt>,
@@ -631,7 +288,7 @@ impl Panel {
             self.atoms._NET_CLIENT_LIST,
             AtomEnum::WINDOW,
         );
-        let mut out = Vec::new();
+        let mut out: Vec<Task> = Vec::new();
         for &id in &ids {
             if self.watched.insert(id) {
                 let mut mask = EventMask::PROPERTY_CHANGE;
@@ -678,8 +335,21 @@ impl Panel {
             .or_else(|| prop_string(&self.conn, id, AtomEnum::WM_NAME.into(), 0))
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| "(untitled)".to_string());
+            let class = prop_string(&self.conn, id, AtomEnum::WM_CLASS.into(), AtomEnum::STRING.into())
+                .map(|s| s.split('\0').filter(|p| !p.is_empty()).map(String::from).collect())
+                .unwrap_or_default();
+            // reading the icon again on every title change would be a waste
+            let icon = match self.tasks.iter().position(|t| t.id == id) {
+                Some(i) => self.tasks[i].icon.take(),
+                None => {
+                    self.cache.forget_window(id);
+                    net_icon(&self.conn, &self.atoms, id)
+                }
+            };
             out.push(Task {
                 id,
+                class,
+                icon,
                 title,
                 hidden: states.contains(&self.atoms._NET_WM_STATE_HIDDEN),
                 maximized: states.contains(&self.atoms._NET_WM_STATE_MAXIMIZED_VERT)
@@ -715,17 +385,19 @@ impl Panel {
             }
             if atom == self.atoms._XROOTPMAP_ID {
                 self.desk_wallpaper_changed();
+                self.bars_wallpaper_changed();
             }
             if atom == a_list {
                 self.refresh_tasks();
-                self.dirty_bottom = true;
+                self.dirty_bars = true;
             } else if atom == a_active {
+                self.fan_close();
                 self.refresh_active();
-                self.dirty_bottom = true;
+                self.dirty_bars = true;
             } else if atom == a_cur || atom == a_num || atom == a_show {
                 self.refresh_desktops();
                 self.refresh_tasks();
-                self.dirty_bottom = true;
+                self.dirty_bars = true;
             }
         } else if atom == a_name
             || atom == a_wmname
@@ -734,33 +406,17 @@ impl Panel {
             || atom == a_type
         {
             self.refresh_tasks();
-            self.dirty_bottom = true;
+            self.dirty_bars = true;
         }
     }
 
-    fn kind_at(&self, win: u32, x: i32) -> Option<HitKind> {
-        for bar in [self.top.as_ref(), self.bottom.as_ref()].into_iter().flatten() {
-            if bar.win == win {
-                return bar.hit_at(x);
-            }
-        }
-        None
-    }
-
-    fn set_hover(&mut self, win: u32, kind: Option<HitKind>) {
-        if let Some(b) = self.top.as_mut() {
-            if b.win == win {
-                if b.hover != kind {
-                    b.hover = kind;
-                    self.dirty_top = true;
-                }
-                return;
-            }
-        }
-        if let Some(b) = self.bottom.as_mut() {
-            if b.win == win && b.hover != kind {
-                b.hover = kind;
-                self.dirty_bottom = true;
+    fn set_hover(&mut self, win: u32, at: Option<(i32, i32)>) {
+        if let Some(i) = self.surf_of(win) {
+            let kind = at.and_then(|(x, y)| self.surfs[i].hit(x, y)).map(|h| h.kind);
+            if self.surfs[i].hover != kind {
+                self.surfs[i].hover = kind;
+                self.surf_redraw(i);
+                let _ = self.conn.flush();
             }
         }
     }
@@ -780,6 +436,10 @@ impl Panel {
                     }
                 } else if self.is_desk(e.window) {
                     self.desk_expose(e.x as i32, e.y as i32, e.width as i32, e.height as i32);
+                } else if let Some(i) = self.surf_of(e.window) {
+                    if e.count == 0 {
+                        self.surf_present(i);
+                    }
                 } else if e.count == 0 {
                     self.expose(e.window);
                 }
@@ -793,8 +453,7 @@ impl Panel {
                 } else if self.is_desk(e.event) {
                     self.desk_motion(e.event_x as i32, e.event_y as i32);
                 } else if !self.menu_motion(e.event, e.event_y as i32) {
-                    let k = self.kind_at(e.event, e.event_x as i32);
-                    self.set_hover(e.event, k);
+                    self.set_hover(e.event, Some((e.event_x as i32, e.event_y as i32)));
                 }
             }
             Event::LeaveNotify(e) => {
@@ -879,9 +538,7 @@ impl Panel {
     /// menus. Raising a window that is already on top changes nothing.
     fn raise_ui(&self) {
         let aux = ConfigureWindowAux::new().stack_mode(StackMode::ABOVE);
-        for b in [self.top.as_ref(), self.bottom.as_ref()].into_iter().flatten() {
-            let _ = self.conn.configure_window(b.win, &aux);
-        }
+        self.bars_restack();
         if self.catcher != 0 {
             let _ = self.conn.configure_window(self.catcher, &aux);
         }
@@ -908,52 +565,12 @@ impl Panel {
         self.sw = geo.width;
         self.sh = geo.height;
         self.close_menus();
-        if let Some(b) = self.top.as_mut() {
-            let _ = b.resize(&self.conn, &self.atoms, geo.width, geo.height);
-        }
-        if let Some(b) = self.bottom.as_mut() {
-            let _ = b.resize(&self.conn, &self.atoms, geo.width, geo.height);
-        }
-        self.dirty_top = true;
-        self.dirty_bottom = true;
+        self.fan = false;
+        self.bars_sync();
+        self.bars_wallpaper_changed();
         self.desk_resize();
         self.store_screen_resized();
         crate::apps::restart_compositor(&self.cfg);
-    }
-
-    fn redraw_top(&mut self) {
-        if let Some(mut bar) = self.top.take() {
-            draw_top(
-                &mut bar,
-                &self.theme,
-                &mut self.text,
-                self.logo.as_ref(),
-                &self.pins,
-                self.scale,
-                &self.clock,
-                &self.user,
-            );
-            present(&self.conn, &bar, self.fmt);
-            self.top = Some(bar);
-        }
-    }
-
-    fn redraw_bottom(&mut self) {
-        if let Some(mut bar) = self.bottom.take() {
-            draw_bottom(
-                &mut bar,
-                &self.theme,
-                &mut self.text,
-                self.scale,
-                &self.tasks,
-                self.active,
-                self.n_desk,
-                self.cur_desk,
-                self.showing,
-            );
-            present(&self.conn, &bar, self.fmt);
-            self.bottom = Some(bar);
-        }
     }
 
     /// Called after each batch of events.
@@ -962,18 +579,15 @@ impl Panel {
             self.dirty_geom = false;
             self.apply_geometry();
         }
-        let clock = format_clock();
-        if clock != self.clock {
-            self.clock = clock;
-            self.dirty_top = true;
+        let now = Now::read();
+        if now != self.now {
+            self.now = now;
+            self.dirty_bars = true;
         }
-        if self.dirty_top {
-            self.dirty_top = false;
-            self.redraw_top();
-        }
-        if self.dirty_bottom {
-            self.dirty_bottom = false;
-            self.redraw_bottom();
+        if self.dirty_bars {
+            self.dirty_bars = false;
+            self.bars_redraw();
+            let _ = self.conn.flush();
         }
         if self.dirty_desk {
             self.dirty_desk = false;
@@ -1043,48 +657,33 @@ pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
 
     let or = crate::config::panel_unmanaged(cfg);
     let scale = cfg.scale;
-    let bar_h = crate::config::bar_height(scale);
     let px = (13.0 * scale).round().max(8.0);
     let text = Text::new(FONT, px)?;
     let theme = Theme::by_name(&cfg.theme);
 
-    let top = if cfg.top {
-        Some(Bar::create(
-            &conn,
-            &atoms,
-            &screen,
-            "Kyanite-Top-Panel",
-            0,
-            sw,
-            bar_h,
-            true,
-            or,
-        )?)
-    } else {
-        None
-    };
-    let bottom = if cfg.bottom {
-        Some(Bar::create(
-            &conn,
-            &atoms,
-            &screen,
-            "Kyanite-Bottom-Panel",
-            sh.saturating_sub(bar_h) as i16,
-            sw,
-            bar_h,
-            false,
-            or,
-        )?)
-    } else {
-        None
-    };
-
-    let tick_win = match (&top, &bottom) {
-        (Some(b), _) => b.win,
-        (None, Some(b)) => b.win,
-        (None, None) => return Err("both bars are disabled".into()),
-    };
+    if !cfg.top && !cfg.bottom {
+        return Err("both bars are disabled".into());
+    }
+    // A window nobody sees: owner of the single instance selection and target
+    // of the events the panel sends to itself. The bars come and go.
+    let tick_win = conn.generate_id()?;
+    conn.create_window(
+        0,
+        tick_win,
+        screen.root,
+        -10,
+        -10,
+        1,
+        1,
+        0,
+        WindowClass::INPUT_ONLY,
+        0,
+        &CreateWindowAux::new().override_redirect(1u32),
+    )?;
     conn.set_selection_owner(tick_win, atoms.KYANITE_PANEL, 0u32)?;
+    let has_shape = conn
+        .extension_information(x11rb::protocol::shape::X11_EXTENSION_NAME)?
+        .is_some();
 
     conn.change_window_attributes(
         screen.root,
@@ -1151,8 +750,6 @@ pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
         });
     }
 
-    // The logo is as tall as the bar minus a small margin.
-    let logo_h = (bar_h as i32 - 2 * (4.0 * scale).round() as i32).max(8) as usize;
     let mut panel = Panel {
         conn: Arc::clone(&conn),
         atoms,
@@ -1163,25 +760,24 @@ pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
         scale,
         sw,
         sh,
-        top,
-        bottom,
+        surfs: Vec::new(),
+        cache: themes::Cache::default(),
+        has_shape,
+        fan: false,
         tasks: Vec::new(),
         watched: HashSet::new(),
         active: 0,
         cur_desk: 0,
         n_desk: 1,
-        clock: String::new(),
+        now: Now::default(),
         user: user_name(),
         cfg: cfg.clone(),
-        bar_h,
         menus: Vec::new(),
         catcher: 0,
         unmanaged: or,
         esc: find_keycode(&conn, &setup, 0xff1b),
         showing: false,
-        logo: crate::logo::load(logo_h),
-        dirty_top: true,
-        dirty_bottom: true,
+        dirty_bars: true,
         dirty_geom: false,
         desk: None,
         dirty_desk: false,
@@ -1189,9 +785,7 @@ pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
         pm_size: (0, 0),
         pins: Vec::new(),
         pin_list: Vec::new(),
-        pin_icons: crate::icons::Icons::new(),
         pin_file: format!("{}/pinned", crate::util::config_dir()),
-        pin_px: logo_h,
         files: None,
         prompt: None,
         clip: None,
@@ -1209,13 +803,14 @@ pub fn run(cfg: &Config) -> Result<(), Box<dyn Error>> {
     panel.refresh_desktops();
     panel.refresh_tasks();
     panel.refresh_active();
+    panel.bars_sync();
     panel.desk_init();
     panel.update();
     klog!(
-        "[Panel] started: screen {}x{}, bar height {}, bars {}",
+        "[Panel] started: screen {}x{}, theme {}, bars {}",
         sw,
         sh,
-        bar_h,
+        panel.theme_id(),
         if or { "unmanaged" } else { "managed" }
     );
 

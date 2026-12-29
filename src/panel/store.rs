@@ -74,8 +74,7 @@ impl Panel {
             Ok(v) => v,
             Err(_) => return,
         };
-        let max_w = self.sw as i32;
-        let max_h = self.sh as i32 - 2 * self.bar_h as i32;
+        let (_, _, max_w, max_h) = self.work_area();
         let w = ((780.0 * self.scale).round() as i32).min(max_w).max(200);
         // upright (portrait) screens: all the height there is
         let want_h = if max_w < max_h { max_h } else { (520.0 * self.scale).round() as i32 };
@@ -281,12 +280,11 @@ impl Panel {
     /// The screen changed (the phone was turned): the window must still fit in it.
     pub(super) fn store_screen_resized(&mut self) {
         let Some(win) = self.store.as_ref().map(|s| s.win) else { return };
-        let max_w = self.sw as i32;
-        let max_h = self.sh as i32 - 2 * self.bar_h as i32;
+        let (work_x, work_y, max_w, max_h) = self.work_area();
         let w = ((780.0 * self.scale).round() as i32).min(max_w).max(200);
         let want_h = if max_w < max_h { max_h } else { (520.0 * self.scale).round() as i32 };
         let h = want_h.min(max_h).max(160);
-        let aux = ConfigureWindowAux::new().x(0).y(self.bar_h as i32).width(w as u32).height(h as u32);
+        let aux = ConfigureWindowAux::new().x(work_x).y(work_y).width(w as u32).height(h as u32);
         let _ = self.conn.configure_window(win, &aux);
         let _ = self.conn.flush();
     }
