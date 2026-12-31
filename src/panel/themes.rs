@@ -5,6 +5,8 @@
 //! coordinates, over the wallpaper, and records what can be clicked. Sizes are
 //! in "design pixels" (`Painter::px`).
 
+mod modern;
+
 use std::collections::HashMap;
 
 use super::bars::{owned_windows, unpinned_windows, Hit, HitKind, Key, Now};
@@ -278,6 +280,9 @@ impl<'a> Painter<'a> {
 
 /// Which surface of the theme `id` is being painted.
 pub(super) fn paint(id: &str, key: Key, p: &mut Painter, v: &View) {
+    if let Some(l) = crate::looks::by_id(id) {
+        return modern::paint(l, key, p, v);
+    }
     match id {
         "kyanite" => kyanite(p, v),
         "panel" => panel(p, v),

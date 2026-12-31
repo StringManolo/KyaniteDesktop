@@ -40,7 +40,17 @@ pub fn margins(theme: &str, top: bool, bottom: bool, scale: f32) -> Margins {
     let any = top || bottom;
     let on = |b: bool, v: f32| if b { px(v) } else { 0 };
     let mut m = Margins::default();
-    match crate::store::skin::Skin::by_name(theme).id {
+    let id = crate::store::skin::Skin::by_name(theme).id;
+    if let Some(look) = crate::looks::by_id(id) {
+        let (t, b, left, right) = look.sizes();
+        m.top = on(top, t);
+        m.bottom = on(bottom, b);
+        // side bars follow either switch
+        m.left = on(any, left);
+        m.right = on(any, right);
+        return m;
+    }
+    match id {
         "kyanite" => m.bottom = on(any, size::KYANITE_H),
         "panel" => m.right = on(any, size::PANEL_W),
         "samurai" => {
@@ -74,8 +84,9 @@ mod tests {
         assert!(m.left > 0 && m.top == 0 && m.bottom == 0 && m.right == 0);
         assert!(margins("panel", true, true, 1.5).right > 0);
         assert_eq!(margins("washi", true, true, 1.5), Margins::default());
-        // unknown themes are Dojo
-        assert_eq!(margins("nope", true, true, 1.5), m);
+        // unknown themes are Security Dojo: a bar above and one below
+        assert_eq!(margins("nope", true, true, 1.5), margins("securitydojo", true, true, 1.5));
+        assert!(margins("nope", true, true, 1.5).top > 0);
         // both switches off: nothing kept
         assert_eq!(margins("meigas", false, false, 1.5), Margins::default());
         assert_eq!(margins("meigas", false, true, 1.5).top, 0);

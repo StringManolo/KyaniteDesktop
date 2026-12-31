@@ -146,7 +146,8 @@ theme wallpapers are downloaded from `wallpaper_url`.
 ## Themes
 
 `theme = NAME` in `~/.config/kyanite/desktop.conf` sets the bars, the menus, the
-Store and the wallpaper: `dojo` (default), `kyanite`, `panel`, `samurai`, `washi`,
+Store and the wallpaper: `securitydojo` (default), `lagoa`, `cristal`, `fluido`, `mareira`, `pergameo`, `toxo`, `brote`,
+`nacre`, `faro`, `ardora`, `beirado`, `constela`, `caballeros`, `mago`, `dojo` (道場), `kyanite`, `panel`, `samurai`, `washi`,
 `sargadelos`, `cies`, `bandeira`, `meigas`.
 
 ## Android

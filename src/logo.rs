@@ -2,6 +2,7 @@
 
 use crate::draw::Canvas;
 
+static LANCE_PNG: &[u8] = include_bytes!("../assets/lance.png");
 static LOGO_PNG: &[u8] = include_bytes!("../assets/logo.png");
 
 #[derive(Clone)]
@@ -30,6 +31,11 @@ impl Logo {
     pub fn blit(&self, cv: &mut Canvas, x: i32, y: i32) {
         cv.blit_premul(x, y, self.w, self.h, &self.rgb, &self.alpha);
     }
+}
+
+/// The lance with its flag that splits the knights' top bar.
+pub fn lance(height: usize) -> Option<Logo> {
+    from_png(LANCE_PNG, height)
 }
 
 /// The embedded Kyanite logo, `height` pixels tall.

@@ -24,6 +24,7 @@ mod files;
 mod gfx;
 mod icons;
 mod layout;
+mod looks;
 mod logo;
 mod menus;
 mod msg;

@@ -187,6 +187,22 @@ fn specs(id: &str, sw: i32, sh: i32, scale: f32, top: bool, bottom: bool, fan: b
     let band_top = |h: i32| (0, 0, sw, h);
     let band_bottom = |h: i32| (0, (sh - h).max(0), sw, h);
     match id {
+        _ if crate::looks::by_id(id).is_some() => {
+            let both = m.top > 0 && m.bottom > 0;
+            if m.top > 0 {
+                add(true, Key::Top, 0, 0, sw, m.top, Some((Side::Top, m.top)), false);
+            }
+            if m.bottom > 0 {
+                add(true, Key::Bottom, 0, (sh - m.bottom).max(0), sw, m.bottom, Some((Side::Bottom, m.bottom)), false);
+            }
+            let h = sh - m.top - if both || m.bottom > 0 { m.bottom } else { 0 };
+            if m.left > 0 {
+                add(true, Key::Column, 0, m.top, m.left, h, Some((Side::Left, m.left)), false);
+            }
+            if m.right > 0 {
+                add(true, Key::Tiles, sw - m.right, m.top, m.right, h, Some((Side::Right, m.right)), false);
+            }
+        }
         "kyanite" | "sargadelos" => {
             let (x, y, w, h) = band_bottom(m.bottom);
             add(any, Key::Single, x, y, w, h, Some((Side::Bottom, h)), false);
@@ -562,7 +578,8 @@ mod tests {
 
     #[test]
     fn surfaces_fit_the_screen() {
-        for id in ["dojo", "kyanite", "panel", "samurai", "washi", "sargadelos", "cies", "bandeira", "meigas"] {
+        for id in ["dojo", "kyanite", "panel", "samurai", "washi", "sargadelos", "cies", "bandeira", "meigas", "securitydojo", "lagoa", "cristal", "fluido", "mareira", "pergameo",
+            "toxo", "brote", "nacre", "faro", "ardora", "beirado", "constela", "caballeros", "mago"] {
             for (sw, sh) in [(880, 400), (400, 880), (1920, 1080), (200, 150)] {
                 for fan in [false, true] {
                     let v = specs(id, sw, sh, 1.5, true, true, fan);

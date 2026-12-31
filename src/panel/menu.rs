@@ -239,7 +239,11 @@ impl Panel {
         let s = self.surfs[i].spec;
         let theme = self.theme_id();
         let sh = self.sh as i32;
-        if theme == "dojo" {
+        if crate::looks::by_id(theme).is_some() && s.key == Key::Column {
+            self.popup_open(items, 0, s.x + s.w, s.y + hit.y, Place::Down);
+        } else if crate::looks::by_id(theme).is_some() && s.key == Key::Tiles {
+            self.popup_open(items, 0, s.x, s.y + hit.y, Place::Left);
+        } else if theme == "dojo" {
             self.popup_open(items, 0, s.x + s.w, s.y + hit.y, Place::Down);
         } else if theme == "panel" || s.key == Key::Column {
             self.popup_open(items, 0, s.x, s.y + hit.y, Place::Left);

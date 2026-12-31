@@ -34,7 +34,7 @@ impl Theme {
         let skin = Skin::by_name(name);
         match skin.id {
             "kyanite" => Theme::kyanite(),
-            "dojo" => Theme::dojo(),
+            "dojo" | "securitydojo" | "caballeros" => Theme::dojo(),
             _ => Theme::from_skin(&skin),
         }
     }
