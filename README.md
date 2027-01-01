@@ -3,7 +3,7 @@
 [![Nine themes of KyaniteDesktop](docs/screenshots/themes.jpg)](https://stringmanolo.github.io/KyaniteWeb/desktop_gallery.html)
 
 <p align="center">
-  <img src="docs/screenshots/phone.jpg" width="80%" alt="Kyanite, washi, cies and meigas themes on an upright phone screen with KyaniteKeyboard">
+  <a src="https://stringmanolo.github.io/KyaniteWeb/desktop_gallery.html"><img src="docs/screenshots/phone.jpg" width="80%" alt="Kyanite, washi, cies and meigas themes on an upright phone screen with KyaniteKeyboard"></a>
 </p>
 
 The Kyanite desktop in **one static binary** written in Rust: Openbox session
