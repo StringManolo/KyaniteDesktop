@@ -1,6 +1,6 @@
 # KyaniteDesktop
 
-[![Nine themes of KyaniteDesktop](docs/screenshots/themes.jpg)]](https://stringmanolo.github.io/KyaniteWeb/desktop_gallery.html)
+[![Nine themes of KyaniteDesktop](docs/screenshots/themes.jpg)](https://stringmanolo.github.io/KyaniteWeb/desktop_gallery.html)
 
 <p align="center">
   <img src="docs/screenshots/phone.jpg" width="80%" alt="Kyanite, washi, cies and meigas themes on an upright phone screen with KyaniteKeyboard">
